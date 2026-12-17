@@ -1,0 +1,74 @@
+[
+ {
+  "arm": "wideconv",
+  "seed": 0,
+  "bpc": 1.6512148469839605,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23829665,
+  "minutes": 83.8
+ },
+ {
+  "arm": "wideconv",
+  "seed": 1,
+  "bpc": 1.6435405081501722,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23829665,
+  "minutes": 167.5
+ },
+ {
+  "arm": "hybrid",
+  "seed": 0,
+  "bpc": 1.6073258418861829,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23735173,
+  "minutes": 50.5
+ },
+ {
+  "arm": "hybrid",
+  "seed": 1,
+  "bpc": 1.6089969328111227,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23735173,
+  "minutes": 100.8
+ },
+ {
+  "arm": "dilated",
+  "seed": 0,
+  "bpc": 1.6152128802634258,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23776693,
+  "minutes": 49.7
+ },
+ {
+  "arm": "dilated",
+  "seed": 1,
+  "bpc": 1.6121186329025963,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23776693,
+  "minutes": 99.2
+ },
+ {
+  "arm": "cnnonly",
+  "seed": 0,
+  "bpc": 1.7019599619562154,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23961841,
+  "minutes": 54.4
+ },
+ {
+  "arm": "cnnonly",
+  "seed": 1,
+  "bpc": 1.6937653756035669,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23961841,
+  "minutes": 108.8
+ }
+]

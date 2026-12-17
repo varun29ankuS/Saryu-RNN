@@ -23,6 +23,7 @@ ARMS, parameter-matched by binary search on width so the only difference is arch
     saryu        the current model, matrix memory and gate lower bound ON -- what Saryu now is
     saryu-plain  the same model with both off -- does this session's work help EFFICIENCY, or
                  only the recall capacity it was built for and measured on?
+    saryu-mem    the memory with output gate and A_log decay, gate bound off -- see P5
     gru          the classical recurrent baseline
     transformer  the thing to beat
 
@@ -39,6 +40,14 @@ REGISTERED PREDICTIONS, before running:
       this task and budget cannot see the difference. Note the hybrid GIVES UP the constant-state
       property: its state_floats at L=2048 is ~1000x the pure model's, so a win here is a win on
       sample efficiency bought with memory, and must be reported with both numbers.
+  P5  (added 2026-09-22, before running) saryu-mem, the CORRECTED memory with the gate bound off,
+      is no worse than saryu-plain: both seeds' best bpc inside or below plain's two seeds
+      (2.176, 2.189), and bpc <= 2.5 at no more tokens. Expected outcome, stated plainly: a tie.
+      At ctx 128 there is little to recall, so a gain here is not expected; the question is only
+      whether the 2x penalty survives the correction. FALSIFIED if both seeds are worse than
+      2.189 -- then the memory costs efficiency even when wired as Qwen and Kimi wire it.
+      Note the 2x was 409,600 vs 204,800 tokens: ONE eval interval apart, the resolution of the
+      measurement. Read the best-bpc column, not the threshold alone.
 
 FALSIFIER, quoted from the pre-registration so it cannot be softened afterwards: "If the transformer
 reaches the same loss in the same or fewer tokens at equal parameters, the efficiency claim for this
@@ -75,7 +84,7 @@ import torch.nn.functional as F
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from saryu.model import SaryuV3LM                                    # noqa: E402
+from saryu.model import GRULM, SaryuV3LM                                # noqa: E402
 from saryu.metrics import Run                                        # noqa: E402
 
 CORPUS = os.path.join(ROOT, 'corpus', 'enwik8')
@@ -159,6 +168,21 @@ class SaryuArm(nn.Module):
         return self.d * self.nl
 
 
+class SaryuMemArm(SaryuArm):
+    """The matrix memory as corrected on 2026-09-22 -- output gate and A_log decay, floor -3, the
+    configuration delta_gate_decay.txt measured at 0.228 -- and NOTHING else: the gate lower bound
+    stays off, so against saryu-plain the only difference is the memory. The `saryu` arm measured
+    the memory before both corrections, bundled with the gate bound, and that is the 2x penalty.
+
+    mem_chunk is left to the block, which picks 16: at floor -3, chunk 32 is NaN in float32."""
+
+    def __init__(self, vocab, d, nl, full=True):
+        nn.Module.__init__(self)
+        self.net = SaryuV3LM(vocab, d, nl, memory=True, mem_decay=True, mem_decouple=True,
+                             mem_ogate=True, mem_alog=True, chunk=CHUNKSZ)
+        self.d, self.nl = d, nl
+
+
 class HybridArm(nn.Module):
     """3 recurrent layers to 1 attention layer -- the ratio Qwen3-Next and Kimi Linear both use.
 
@@ -187,34 +211,11 @@ class HybridArm(nn.Module):
         return self.net.state_floats(L=L)       # NOT constant: the attention layers cache
 
 
-class GRUArm(nn.Module):
-    """Pre-norm and residual per layer, NOT a bare stacked nn.GRU.
-
-    The archive harness this was consolidated from used nn.GRU(num_layers=nl) directly, with no
-    normalisation and no residual connections. Stacked four deep that is a known-weak baseline,
-    and beating it would measure our harness rather than the architectures: Saryu and the
-    transformer arms both get pre-norm and residuals, so the GRU gets them too. Its first run
-    under the bare version reached bpc 5.07 at 1M tokens where saryu-plain was at 2.20."""
+class GRUArm(GRULM):
+    """saryu.model.GRULM -- pre-norm and residual per layer -- moved there so train.py shares it."""
 
     def __init__(self, vocab, d, nl, full=True):
-        super().__init__()
-        self.emb = nn.Embedding(vocab, d)
-        nn.init.normal_(self.emb.weight, std=0.02)
-        self.lns = nn.ModuleList([nn.LayerNorm(d) for _ in range(nl)])
-        self.rnns = nn.ModuleList([nn.GRU(d, d, batch_first=True) for _ in range(nl)])
-        self.lnf = nn.LayerNorm(d)
-        self.head = nn.Linear(d, vocab)
-        self.d, self.nl = d, nl
-
-    def forward(self, idx):
-        x = self.emb(idx)
-        for ln, rnn in zip(self.lns, self.rnns):
-            h, _ = rnn(ln(x))
-            x = x + h
-        return self.head(self.lnf(x))
-
-    def state_floats(self, L=2048):
-        return self.d * self.nl
+        super().__init__(vocab, d, nl)
 
 
 class TFBlock(nn.Module):
@@ -270,6 +271,7 @@ class TransformerArm(nn.Module):
 ARMS = {
     'saryu':        (SaryuArm, True),
     'saryu-plain':  (SaryuArm, False),
+    'saryu-mem':    (SaryuMemArm, True),
     'saryu-hybrid': (HybridArm, True),
     'saryu-hybrid-plain': (HybridArm, False),
     'gru':          (GRUArm, True),
@@ -382,17 +384,20 @@ def table_from_runs():
         if not pts:
             continue
         key = (cfg.get('corpus_chars', 0), cfg.get('chunk', 0), cfg.get('steps', 0))
-        runs[key].append((str(cfg['arm']).split('/', 1)[1], cfg.get('seed', 0),
-                          cfg.get('params', 0), sorted(pts)))
+        # A run with no 'done' record is still running or was killed, and twice a running job was
+        # read as finished. It is marked, never printed as though it were a result.
+        done = any(l.get('kind') == 'done' for l in ls)
+        runs[key].append((str(cfg['arm']).split('/', 1)[1] + ('' if done else ' [RUNNING]'),
+                          cfg.get('seed', 0), cfg.get('params', 0), sorted(pts)))
     if not runs:
         print('no efficiency runs logged yet')
         return 0
     for key in sorted(runs):
         chars, ch, steps = key
         print(f'\ncorpus {chars or "full":>9}  chunk {ch}  steps {steps}')
-        print(f'{"arm":<20}{"seed":>5}{"params":>11} '
+        print(f'{"arm":<30}{"seed":>5}{"params":>11} '
               + ' '.join(f'{f"<={t}":>12}' for t in THRESHOLDS) + f'{"best":>8}')
-        print('-' * (44 + 13 * len(THRESHOLDS)))
+        print('-' * (54 + 13 * len(THRESHOLDS)))
         for arm, seed, npar, pts in sorted(runs[key]):
             hit, best = {}, 99.
             for tok, bpc, _ in pts:
@@ -402,8 +407,9 @@ def table_from_runs():
                         hit[th] = tok
             cells = ' '.join(f'{hit[t]:>12,.0f}' if t in hit else f'{"--":>12}'
                              for t in THRESHOLDS)
-            print(f'{arm:<20}{seed:>5}{npar:>11,} {cells}{best:>8.3f}')
+            print(f'{arm:<30}{seed:>5}{npar:>11,} {cells}{best:>8.3f}')
     print('\n  "--" = never reached within budget. NOT a score.')
+    print('  [RUNNING] = no done record: still running or killed. NOT a result.')
     return 0
 
 

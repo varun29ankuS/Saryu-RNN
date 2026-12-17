@@ -1,0 +1,14 @@
+CNN + RNN A/B (evidence/cnn_rnn.py) -- 2026-09-26. Same harness, data, steps (2400), eval and seeds as
+growth.py; base = growth.py base. ~23.7M params per arm. bpc on enwik8 validation, 256 windows of 512.
+
+  arm          seed 0   seed 1     mean  vs base
+  base         1.5903   1.5956   1.5930         
+  wideconv     1.6512   1.6435   1.6474  +0.0544
+  hybrid       1.6073   1.6090   1.6082  +0.0152
+  dilated      1.6152   1.6121   1.6137  +0.0207
+  cnnonly      1.7020   1.6938   1.6979  +0.1049
+
+READ: registered prediction HOLDS. No convolutional arm beats plain Saryu; every one is worse on both
+seeds. Widening the in-block conv 4 -> 32 is worst of the hybrids (+0.054) and slower; replacing 2 of 8
+Saryu blocks with gated CNN blocks costs 0.015 (dilated 0.021); removing the recurrence costs 0.105.
+At character level the width-4 conv + SwiGLU already cover local structure; the recurrence carries it.

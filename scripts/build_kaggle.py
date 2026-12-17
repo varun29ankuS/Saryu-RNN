@@ -12,6 +12,8 @@ Writes kaggle/<name>/ with the kernel script and its metadata. Push with the Kag
 
     KAGGLE_API_TOKEN=... kaggle kernels push -p kaggle/<name>
 
+KAGGLE_GPU=0 builds a CPU kernel (no GPU quota). KAGGLE_KERNELS=owner/slug[,...] mounts other kernels' output (a previous stage's checkpoint). KAGGLE_DATASETS=owner/slug[,...] attaches private datasets (mounted under /kaggle/input).
+
 The account id in kernel-metadata.json is private and scripts/sync_public.py replaces it with a
 placeholder on the way to the public repo; publish_scan.py blocks on it so it cannot leak.
 """
@@ -56,7 +58,9 @@ def main():
     name, entry = sys.argv[1], sys.argv[2]
     cfg = dict(kv.split('=', 1) for kv in sys.argv[3:] if '=' in kv)
 
-    wanted = list(dict.fromkeys(ALWAYS + [entry]))
+    # +path arguments bundle extra repo files alongside, e.g. a previous model for an A/B
+    extra = [a[1:] for a in sys.argv[3:] if a.startswith('+')]
+    wanted = list(dict.fromkeys(ALWAYS + extra + [entry]))
     src = {}
     for rel in wanted:
         p = ROOT / rel
@@ -79,12 +83,12 @@ def main():
         'language': 'python',
         'kernel_type': 'script',
         'is_private': True,
-        'enable_gpu': True,
+        'enable_gpu': os.environ.get('KAGGLE_GPU', '1') == '1',
         'enable_tpu': False,
         'enable_internet': True,
-        'dataset_sources': [],
+        'dataset_sources': [d for d in os.environ.get('KAGGLE_DATASETS', '').split(',') if d],
         'competition_sources': [],
-        'kernel_sources': [],
+        'kernel_sources': [k for k in os.environ.get('KAGGLE_KERNELS', '').split(',') if k],
     }, indent=2) + '\n', encoding='utf-8')
     kb = len(script.read_text(encoding='utf-8')) / 1024
     print(f'built kaggle/{name}/  ({len(src)} files, {kb:.0f} KB)')

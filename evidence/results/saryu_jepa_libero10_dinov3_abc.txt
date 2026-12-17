@@ -1,0 +1,44 @@
+SARYU-JEPA 3-WAY DINOV3 CONVNEXT-TINY A/B/C -- LIBERO-10 (100 ROLLOUTS/ARM), 2026-12-16.
+
+Runs (Tesla T4, SUITE=libero_10, BACKBONE=dinov3_convnext_tiny, DEMOS=40/task, STEPS=3500, BS=16, WIN=24, AUG=1, N_EP=10):
+  d3-nomem (Memoryless): YOUR_KAGGLE_USERNAME/saryu-jepa-l10-d3-nomem   (5.22M train / 17.57M total, 1717s train)
+  d3-gru   (fp32 GRU):   YOUR_KAGGLE_USERNAME/saryu-jepa-l10-d3-gru    (7.14M train / 19.48M total, 1698s train)
+  d3-saryu (Saryu):      YOUR_KAGGLE_USERNAME/saryu-jepa-l10-d3-saryu  (7.02M train / 19.37M total, 1880s train; spiked @ step 2200)
+
+Reference (prior run WITHOUT AUG=1, DEMOS=20, 2,500 steps, 50 rollouts):
+  dinov3-saryu (AUG=0):  YOUR_KAGGLE_USERNAME/saryu-jepa-l10-dinov3-saryu -> 30.0% (15/50)
+
+LIVE 3D MUJOCO SCOREBOARD (libero_10, 10 tasks x 10 episodes = 100 rollouts/arm):
+  arm            mem     AUG  steps  best_MAE  final_MAE  final_cos/CKA   LIBERO-10 SR     T4 latency
+  d3-nomem       none    1    3,500  0.0320    0.0432     0.823 / 0.761   13.0% (13/100)    9.16 ms
+  d3-gru         gru     1    3,500  0.0257    0.0369     0.926 / 0.880   13.0% (13/100)   10.08 ms
+  d3-saryu       saryu   1    3,500  0.0333*   0.0696*    0.633 / 0.641*   0.0% (0/100)*   11.93 ms
+  (*d3-saryu tracked d3-gru through step 2000 [loss -0.845, MAE 0.0333, cos 0.919] then spiked at step 2200.)
+
+PER-TASK BREAKDOWN (10 episodes/task):
+  task  | d3-nomem | d3-gru | d3-saryu (spiked)
+  ------+----------+--------+------------------
+    0   |   0.0    |  0.0   |  0.0
+    1   |   0.0    |  0.0   |  0.0
+    2   |   0.4    |  0.4   |  0.0
+    3   |   0.3    |  0.6   |  0.0
+    4   |   0.0    |  0.0   |  0.0
+    5   |   0.6    |  0.3   |  0.0
+    6   |   0.0    |  0.0   |  0.0
+    7   |   0.0    |  0.0   |  0.0
+    8   |   0.0    |  0.0   |  0.0
+    9   |   0.0    |  0.0   |  0.0
+
+DIAGNOSIS (TWO REAL BUGS CAUGHT):
+  1. Gaussian NLL precision explosion (`log_std.clamp(-5.0, 2.0)` in `IntentActionActor`):
+     At log_std = -5.0, exp(-2 * log_std) = 22,026x! A single noisy batch blows up the gradient
+     and wrecks the checkpoint. This single bug explains:
+       - gru-4k diverging to NaN at step 1,300
+       - d3-saryu spiking from loss -0.845 -> +1.334 at step 2,200
+       - d3-nomem spiking from loss -0.189 -> +0.454 at step 3,100
+     Fix: clamp log_std >= -1.5 (or use pure SmoothL1 for action_loss) + save best checkpoint.
+  2. Random spatial shift (`max_shift=4` in `AUG=1`) hurt live grasping:
+     Shifting camera pixels by +-4px shifts SpatialSoftmax (x, y) keypoints while proprioception
+     (robot0_eef_pos) stays fixed, breaking hand-eye calibration (d3-gru hit 0.963 CKA / 0.0257 MAE
+     yet only 13% live SR vs 30% for AUG=0 dinov3-saryu).
+     Fix: keep brightness/color jitter ONLY (max_shift=0) so SpatialSoftmax stays calibrated to proprio.

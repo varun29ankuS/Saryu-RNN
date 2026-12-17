@@ -1,0 +1,74 @@
+[
+ {
+  "arm": "base",
+  "seed": 0,
+  "bpc": 1.5903442534421577,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23714977,
+  "minutes": 62.9
+ },
+ {
+  "arm": "base",
+  "seed": 1,
+  "bpc": 1.5955625080389744,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23714977,
+  "minutes": 125.7
+ },
+ {
+  "arm": "bo",
+  "seed": 0,
+  "bpc": 1.5965670372048326,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23714978,
+  "minutes": 52.5
+ },
+ {
+  "arm": "bo",
+  "seed": 1,
+  "bpc": 1.588645774280068,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23714978,
+  "minutes": 104.7
+ },
+ {
+  "arm": "grow",
+  "seed": 0,
+  "bpc": 1.5778334829942995,
+  "steps": 2618,
+  "block_steps": 19200,
+  "params": 23714978,
+  "minutes": 58.1
+ },
+ {
+  "arm": "grow",
+  "seed": 1,
+  "bpc": 1.582267453707519,
+  "steps": 2618,
+  "block_steps": 19200,
+  "params": 23714978,
+  "minutes": 116.0
+ },
+ {
+  "arm": "loopgrow",
+  "seed": 0,
+  "bpc": 1.5869663636943927,
+  "steps": 2618,
+  "block_steps": 19200,
+  "params": 17909746,
+  "minutes": 56.0
+ },
+ {
+  "arm": "loopgrow",
+  "seed": 1,
+  "bpc": 1.5913953469107371,
+  "steps": 2618,
+  "block_steps": 19200,
+  "params": 17909746,
+  "minutes": 111.9
+ }
+]

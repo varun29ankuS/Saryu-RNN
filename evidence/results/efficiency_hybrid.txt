@@ -23,7 +23,12 @@ than it.
       and both cost 2x here.
 
   P4  The 3:1 hybrid beats the pure recurrence.  NO EFFECT, and the design was at fault.
-      2.176/2.293 against 2.189/2.176 -- a tie whose seed spread exceeds the gap. Not a
+      2.176/2.293 against 2.189/2.176 -- a tie whose seed spread exceeds the gap.
+      CORRECTED 2026-09-23: seed 1 never finished. Its log stops at step 900 of 1500 with no
+      done record (runs/eff-saryu-hybrid-plain-s1.jsonl), so 2.293 is a 60%-budget number and
+      the "seed spread" above is not one. What stands is ONE full seed, 2.176 against plain's
+      2.189/2.176: still a tie, on half the evidence claimed. The efficiency table now marks such
+      runs [RUNNING] instead of printing them as results. Not a
       failure of the hybrid: at ctx 128 there is nothing to retrieve, so this harness
       cannot see what a 3:1 stack is for. That should have been noticed before the
       prediction was registered, not after it was run.

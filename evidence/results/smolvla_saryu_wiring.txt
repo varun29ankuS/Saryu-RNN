@@ -1,0 +1,36 @@
+SARYU-VLA WIRING TEST -- robotics/test_vla_wiring.py on the real HuggingFaceVLA/smolvla_libero, CPU, 2026-09-29
+(YOUR_KAGGLE_USERNAME/saryu-vla-wiring v2). Random inputs, instruction lengths differ (padding mid-prefix), untrained mixers.
+
+  variant   params   train vs inference max |dv|   backbone mixers called (train / prefill)
+  base      604.9M   1.4e-6                         -
+  expert    631.0M   0.0                            -
+  replace   709.2M   0.0                            24 / 24
+  distill   683.2M   1.4e-6 (outputs == base exactly)
+
+PASS all 9: both prefix code paths (training pass inside the cross-attention layers; inference prefill) run
+the same 24 Saryu PrefixMixers; in distill mode the teacher's outputs are untouched and only the backbone
+mixers receive gradients; in replace mode gradients reach the mixers through the frozen backbone.
+Not a speed result: the converted layers still compute the teacher's attention (needed as the distillation
+target), so CPU prefill is 2.9 s vs 1.9 s here. Timing claims wait for a path that skips it.
+
+TASK MEMORY (v3 of the same kernel, SARYU_MEM=1 on top of expert + backbone replace): PASS all 13.
+  - train == inference with the memory token in the prefix (max |dv| 0.0)
+  - robot path: 23 select_action steps through the real policy (3 model calls); the history the memory saw at
+    the last call equals the dataset rule (every 4th step, 100 back, padded before the episode start)
+  - real dataset lerobot/libero, episode 0: frames 0 / 50 / 213 deliver [100, 8] histories with 1 / 13 / 54 real
+    steps, exactly as expected; the memory receives gradients. TaskMemory: 0.58M params.
+
+FAST INFERENCE PREFILL (YOUR_KAGGLE_USERNAME/saryu-vla-wiring, CPU, 2026-10-03): PASS all 18 checks.
+In the inference prefill a converted layer now computes only its K/V (for the action expert's cache) and the
+mixer's output; the original attention is skipped (SARYU_FAST=1, the default; 0 restores the slow path).
+  fast == slow: max |dv| 0.0 (replace: 24 active; kvalign: 32 created, 24 active)
+  CPU prefill, seconds per call (batch 2, random mixers; CPU-only and indicative):
+    variant    original backbone   converted, slow   converted, fast
+    replace    1.414               2.050             1.895   (+34% vs original)
+    memory     1.601               2.193             1.954   (+22%)
+    kvalign    1.458               2.149             1.954   (+34%)
+READ, plainly: the converted backbone is SLOWER than the original on this short prefix (~180 tokens). Attention
+over a few hundred tokens is cheap, and each converted layer runs two Saryu blocks (forward + backward) plus two
+projections. A fixed-size state pays off on long inputs or across time, not inside one short prefix. Making the
+converted prefill cheaper needs: one direction where possible, a narrower mixer, or fewer converted layers --
+each to be measured against the accuracy cost on vla_measure before any claim of edge speed.

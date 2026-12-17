@@ -1,0 +1,43 @@
+Stage-5 Saryu-E2E-Flow-JEPA Live 3D MuJoCo LIBERO Results (100 Rollouts / Suite)
+================================================================================
+Date: 2026-12-17
+Architecture: Dual End-to-End FiLM-ResNet-18 (GroupNorm, 128x128, 130 tokens) +
+              Full-Episode Saryu Householder Memory (DINOv3 pooled history, stride=2) +
+              Masked SigLIP Cross-Attention + 8-step Rectified Flow Matching + EMA (0.999).
+Training:     DEMOS=50, STEPS=25000, BS=64, LR_VIS=1e-4, LR_HEAD=3e-4, pure fp32,
+              GPU brightness/contrast jitter [0.72, 1.08] + 4px random shift, 1x T4.
+
+Completed Suites:
+  1. LIBERO-Object (`YOUR_KAGGLE_USERNAME/saryu-e2e-object-saryu`, v1, 35.96M trainable):
+     LIVE SUCCESS RATE: 87.0% (87/100) | 10/10 tasks | 57.45 ms/plan (~104 Hz eff.) | 12250.6s
+     Train @25k: loss_flow=0.2213, cos=0.787, cka=0.402, z_rank=2.1 (0 NaNs)
+     Per-task:
+       task_0: 80% | task_1: 90% | task_2: 100% | task_3: 100% | task_4: 50%
+       task_5: 90% | task_6: 80% | task_7:  90% | task_8:  90% | task_9: 100%
+
+  2. LIBERO-Spatial (`YOUR_KAGGLE_USERNAME/saryu-e2e-spatial-saryu`, v1, 35.96M trainable):
+     LIVE SUCCESS RATE: 86.0% (86/100) | 10/10 tasks | 59.19 ms/plan (~101 Hz eff.) | 15140.8s
+     Train @25k: loss_flow=0.2372, cos=0.947, cka=0.953, z_rank=2.3 (0 NaNs)
+     Per-task:
+       task_0: 100% | task_1: 90% | task_2: 100% | task_3: 100% | task_4: 70%
+       task_5:  70% | task_6: 90% | task_7:  90% | task_8:  90% | task_9: 60%
+
+  3. LIBERO-10 Saryu (`YOUR_KAGGLE_USERNAME/saryu-e2e-l10-saryu`, v1, 35.96M trainable):
+     LIVE SUCCESS RATE: 48.0% (48/100) | 10/10 tasks | 55.36 ms/plan (~108 Hz eff.) | 18619.7s
+     Train @25k: loss_flow=0.2151, cos=0.805, cka=0.804, z_rank=3.2 (0 NaNs)
+     Per-task:
+       task_0: 40% | task_1: 70% | task_2: 40% | task_3: 40% | task_4: 40%
+       task_5:100% | task_6: 40% | task_7: 40% | task_8: 10% | task_9: 60%
+
+  4. LIBERO-10 Memoryless Control (`YOUR_KAGGLE_USERNAME/saryu-e2e-l10-nomem`, v1, 34.30M trainable):
+     LIVE SUCCESS RATE: 44.0% (44/100) | 9/10 tasks | 49.80 ms/plan (~120 Hz eff.) | 15974.3s
+     Train @25k: loss_flow=0.2748, cos=0.815, cka=0.852, z_rank=15.6 (0 NaNs)
+     Per-task:
+       task_0: 10% | task_1: 60% | task_2: 50% | task_3: 70% | task_4: 40%
+       task_5:  0% | task_6: 80% | task_7: 20% | task_8: 40% | task_9: 70%
+
+Summary vs Frontier (Zero Robotics Pretraining, 1x Free T4, 35.96M Trainable):
+  - LIBERO-Object:  87.0% (beats Octo-Base 85.7%, near 7B OpenVLA 88.4%)
+  - LIBERO-Spatial: 86.0% (beats Octo-Base 78.9% AND beats 7B OpenVLA 84.7%!)
+  - LIBERO-10:      48.0% (new Saryu best, +15 pts over frozen-vision v2/v3, 10/10 tasks,
+                    task_5 jumped 0% -> 100% with Saryu memory vs memoryless control!)

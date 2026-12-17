@@ -1,0 +1,19 @@
+LAUNCH: plain Saryu vs growth Saryu on enwik8 -- 2026-09-27. One seed each (s0), Kaggle T4, resumed across
+sessions from saved checkpoints (every resume verified in the logs; 0 non-finite steps skipped in any session).
+Both: ARCH=saryu NL=8 CTX=512 BS=32 CHUNK=32, ~23.7M params, AdamW 1e-3. bpc on enwik8 validation.
+
+  arm      steps    block-steps   T4 time (est.)   bpc@128   bpc@512   bpc@2048   bpc@8192
+  plain    40,000   320,000       ~16 h            1.4324    1.2629    1.2610     1.2610
+  growth   43,600   319,738       ~17 h            1.4400    1.2771    1.2742     1.2742
+  growth - plain                                   +0.0076   +0.0142   +0.0132    +0.0132
+
+growth = BO_PRELUDE=2 BO_CODA=2 GROW_AT=0.3333 (arXiv 2609.19107): 6 blocks run per step until step 14,531,
+then the second core pass is copied from the first and all 8 run; steps raised to 43,600 so block-steps
+match. Sessions: plain 0-15,964 / -39,284 / -40,000; growth 0-3,903 / -6,205 / -14,531 GREW -34,634 / -43,600.
+T4 time is summed s/step x steps per session; sessions ran on different T4s, so it is approximate.
+
+EXPECTATION, from the 2,400-step A/B (growth_result.json): grow beat base on both seeds by ~0.013.
+READ: at launch scale it did NOT carry over -- growth is worse by 0.013-0.014 bpc at 512 and beyond,
+about 3x the small-scale seed spread (~0.005), with equal block-steps and slightly more wall time.
+One seed per arm, so not claimed as a law; but there is no evidence growth helps at 40k steps.
+Plain Saryu (checkpoints/saryu_launch_plain_40k.pt) is the launch model.

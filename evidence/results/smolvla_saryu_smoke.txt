@@ -1,0 +1,11 @@
+SmolVLA with Saryu in the action expert -- smoke test, 2026-09-28 (YOUR_KAGGLE_USERNAME/saryu-vla-saryu-smoke).
+Start: HuggingFaceVLA/smolvla_libero (config num_vlm_layers 0 = all 32 backbone layers, 32 expert layers).
+Patch (robotics/saryu_expert.py): the 16 expert self-attention layers become Saryu mixers, 26.1M new params,
+zero-initialised output; cross-attention and backbone unchanged. LeRobot's own train/eval, lerobot/libero.
+
+  train   200 steps, batch 8: loss 1.060 at step 100 -> 0.729 at step 200; 2.66 s/step on a T4; 4.4 GB
+  eval    libero_object, 2 episodes x 10 tasks, batch 2: 20% success (4 of 20), 238 s/episode
+
+READ: the pipeline works end to end (load, patch, train, save, reload with the patch, evaluate).
+20% after 200 steps is expected: the expert lost its self-attention and has barely begun to relearn.
+Real run: 4,000 steps at batch 16, then 10 episodes per task on libero_object (YOUR_KAGGLE_USERNAME/saryu-vla-saryu-run1).

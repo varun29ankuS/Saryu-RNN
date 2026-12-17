@@ -1,0 +1,16 @@
+{
+  "id": "anushreekaushal/saryu-vla-bb-stageA",
+  "title": "saryu-vla-bb-stageA",
+  "code_file": "vla-bb-stageA.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "anushreekaushal/smolvla-saryu-4000"
+  ],
+  "competition_sources": [],
+  "kernel_sources": []
+}

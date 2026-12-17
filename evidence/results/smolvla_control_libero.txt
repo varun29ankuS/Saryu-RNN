@@ -1,0 +1,15 @@
+CONTROL: SmolVLA fine-tuned WITHOUT Saryu -- LIBERO-Object, 2026-09-30 (YOUR_KAGGLE_USERNAME/saryu-vla-control-nosaryu)
+
+Same as the Saryu student's run1 except SARYU_EXPERT=0: HuggingFaceVLA/smolvla_libero, 4,000 steps, batch 16,
+lerobot/libero, seed 1000; eval libero_object, 10 tasks x 10 episodes, batch 5, n_action_steps=10.
+Loss 0.403 (step 100) -> 0.385 (step 4,000). Saryu student run1: 1.166 -> 0.400 (it starts with its
+expert self-attention removed).
+
+  libero_object                              n_action_steps 1   n_action_steps 10
+  teacher, as downloaded                     69.0%              72.0%
+  teacher + 4,000 steps (this control)       --                 78.0%
+  Saryu student (teacher + Saryu + 4,000)    87.0%              pending (YOUR_KAGGLE_USERNAME/saryu-vla-saryu-n10)
+
+READ: the extra fine-tuning alone is worth about +6 points on Object (72 -> 78). The Saryu student scored
+87 at n_action_steps=1; the like-for-like number at 10 is running. If it lands clearly above 78, the gain
+over the teacher is not just the extra training.

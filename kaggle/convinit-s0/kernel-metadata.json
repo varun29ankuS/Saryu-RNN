@@ -1,0 +1,14 @@
+{
+  "id": "YOUR_KAGGLE_USERNAME/saryu-convinit-s0",
+  "title": "saryu-convinit-s0",
+  "code_file": "convinit-s0.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": []
+}

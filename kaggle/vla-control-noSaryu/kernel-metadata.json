@@ -1,0 +1,14 @@
+{
+  "id": "YOUR_KAGGLE_USERNAME/saryu-vla-control-noSaryu",
+  "title": "saryu-vla-control-noSaryu",
+  "code_file": "vla-control-noSaryu.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": []
+}

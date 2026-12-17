@@ -103,7 +103,7 @@ def _alpha_of(blk, z):
     if blk.mem_alog:
         a = blk.ma_proj(z).view(B, L, H, -1) + blk.dt_bias.view(H, -1)
         g = -torch.exp(blk.A_log)[:, None] * F.softplus(a)
-        return torch.exp(torch.clamp(g, min=math.log(ALPHA_FLOOR))).reshape(B, L, H, -1)
+        return torch.exp(torch.clamp(g, min=blk.mem_log_floor)).reshape(B, L, H, -1)
     return (ALPHA_FLOOR + (1.0 - ALPHA_FLOOR) * torch.sigmoid(blk.ma_proj(z))).view(B, L, H, -1)
 
 
@@ -133,8 +133,8 @@ def test_gated_memory_chunk_kernel_equals_sequential(decay, chan, decouple, alog
     if decay:
         with torch.no_grad():
             al = _alpha_of(blk, z)
-        from saryu.model import ALPHA_FLOOR
-        assert (al > ALPHA_FLOOR + 1e-9).double().mean() > 0.5, 'most of alpha sits on the floor'
+        floor = math.exp(blk.mem_log_floor)
+        assert (al > floor + 1e-9).double().mean() > 0.5, 'most of alpha sits on the floor'
         if chan:
             assert al.std(dim=-1).mean() > 1e-3, 'alpha is constant across channels'
     try:
@@ -224,7 +224,7 @@ def _memory_reference(blk, z):
             # g = -exp(A_log) softplus(a + dt_bias), per head; alpha = exp(g), floored
             a = blk.ma_proj(z).view(B, L, H, -1) + blk.dt_bias.view(H, -1)
             g = -torch.exp(blk.A_log)[:, None] * F.softplus(a)
-            al = torch.exp(torch.clamp(g, min=math.log(ALPHA_FLOOR))).reshape(B, L, -1)
+            al = torch.exp(torch.clamp(g, min=blk.mem_log_floor)).reshape(B, L, -1)
         else:
             al = ALPHA_FLOOR + (1.0 - ALPHA_FLOOR) * torch.sigmoid(blk.ma_proj(z))
         al = al.view(B, L, H, dk) if blk.mem_decay_channel else al[..., None].expand(B, L, H, dk)
@@ -307,7 +307,6 @@ def test_alog_decay_starts_heads_at_different_timescales(chan):
     spread cannot be small. Also checks the bias trap: the sigmoid form's +4.0 bias would put
     the A_log form at alpha ~ 0.05 -- the memory dead at init -- so the median head must still
     retain most of its state."""
-    from saryu.model import ALPHA_FLOOR
     torch.manual_seed(0)
     blk = SaryuV3LM(64, 128, 1, memory=True, mem_decay=True, mem_decay_channel=chan,
                     mem_alog=True).mix[0]
@@ -319,7 +318,7 @@ def test_alog_decay_starts_heads_at_different_timescales(chan):
     assert float(per_head.max() - per_head.min()) > 0.1, per_head
     assert float(per_head.std()) > 0.03, per_head
     assert float(per_head.median()) > 0.8, f'memory is mostly erased at init: {per_head}'
-    assert float(per_head.min()) >= ALPHA_FLOOR - 1e-6
+    assert float(per_head.min()) >= math.exp(blk.mem_log_floor) - 1e-6
 
     torch.manual_seed(0)
     old = SaryuV3LM(64, 128, 1, memory=True, mem_decay=True, mem_decay_channel=chan).mix[0]
@@ -633,20 +632,126 @@ def test_generator_state_round_trips_so_resume_does_not_repeat_batches():
     assert not any(torch.equal(a, b) for a, b in zip(first, resumed))
 
 
-def test_checkpoint_carries_everything_needed_to_resume():
-    """The saved dict must contain model, optimizer, step, generator AND the second optimizer.
+CORPUS = os.path.join(ROOT, 'corpus', 'enwik8')
 
-    Muon's momentum lives in opt2, which was never saved, so every resumed muon session
-    restarted momentum from zero. Checked as a contract on the keys rather than by reading the
-    training script, so it fails if a future edit drops one."""
-    import ast
-    import pathlib
-    src = pathlib.Path(__file__).resolve().parent.parent / 'scripts' / 'train.py'
-    tree = ast.parse(src.read_text(encoding='utf-8'))
-    saves = [n for n in ast.walk(tree)
-             if isinstance(n, ast.Call) and getattr(n.func, 'attr', None) == 'save']
-    assert saves, 'no torch.save in the trainer'
-    for call in saves:
-        keys = {k.value for k in call.args[0].keys if isinstance(k, ast.Constant)}
-        missing = {'state', 'opt', 'step', 'gen', 'opt2'} - keys
-        assert not missing, f'checkpoint is missing {sorted(missing)}'
+
+@pytest.mark.skipif(not os.path.exists(CORPUS), reason='needs corpus/enwik8')
+def test_resumed_training_is_identical_to_uninterrupted(tmp_path):
+    """Checked by RUNNING the trainer, not by reading it: stop after one step, resume to the end,
+    and the weights must equal a run that never stopped. That covers every piece of state a
+    resume needs -- model, both optimizers, schedule, data order -- including ones nobody has
+    thought of yet. (The test this replaced parsed train.py for dict keys, and could not see a
+    missing piece of state it did not already know about.)"""
+    import subprocess
+    env = dict(os.environ, CHARS='300000', TARGET_PARAMS='200000', NL='4', STEPS='6', CTX='32',
+               BS='2', EVAL_LENS='32', EVAL_ANCHOR='32', THREADS='2', ARCH='saryu', MEMORY='1',
+               ATTN_EVERY='4', ARMS='muon@0.02')
+    train = [sys.executable, os.path.join(ROOT, 'scripts', 'train.py')]
+
+    def run(**kw):
+        subprocess.run(train, env=dict(env, **kw), cwd=ROOT, check=True, capture_output=True)
+
+    run(SAVE=str(tmp_path / 'full.pt'))
+    run(SAVE=str(tmp_path / 'part.pt'), WALLCAP_S='0')
+    run(SAVE=str(tmp_path / 'part.pt'), RESUME=str(tmp_path / 'part.pt'))
+    a = torch.load(tmp_path / 'full.pt', weights_only=False)
+    b = torch.load(tmp_path / 'part.pt', weights_only=False)
+    assert a['step'] == b['step'] == 6
+    for k in a['state']:
+        assert torch.equal(a['state'][k], b['state'][k]), k
+
+
+@pytest.mark.parametrize('kw', [
+    dict(), dict(orth_axes=True), dict(state_nl='tanh'), dict(write_topk=4), dict(gate_cap=0.5),
+    dict(memory=True, mem_decay=True, mem_alog=True, mem_neg_eig=True), dict(gate_lb=True),
+    dict(attn_every=4, attn_heads=2), dict(attn_every=1)])
+def test_checkpoint_reloads_to_identical_logits(kw, tmp_path):
+    """load_checkpoint must rebuild the exact model. Before configs were saved it inferred them
+    from weight names, which cannot see a flag that adds no weight: orth_axes, state_nl,
+    write_topk and gate_cap each reloaded with no error and logits off by up to 1.7."""
+    from saryu.model import checkpoint_dict, load_checkpoint
+    torch.manual_seed(0)
+    m = SaryuV3LM(64, 64, 4, chunk=16, **kw).eval()
+    torch.save(checkpoint_dict(m, arm='t', step=1), tmp_path / 'ck.pt')
+    m2, _ = load_checkpoint(tmp_path / 'ck.pt')
+    x = torch.randint(0, 64, (2, 40))
+    with torch.no_grad():
+        assert torch.equal(m(x), m2.eval()(x))
+
+
+def test_gru_checkpoint_reloads(tmp_path):
+    from saryu.model import GRULM, checkpoint_dict, load_checkpoint
+    m = GRULM(64, 32, 2).eval()
+    torch.save(checkpoint_dict(m), tmp_path / 'ck.pt')
+    m2, _ = load_checkpoint(tmp_path / 'ck.pt')
+    x = torch.randint(0, 64, (2, 10))
+    with torch.no_grad():
+        assert type(m2) is GRULM and torch.equal(m(x), m2.eval()(x))
+
+
+@pytest.mark.parametrize('alog', [False, True])
+def test_memory_kernel_is_finite_in_float32_with_decay_on_the_floor(alog):
+    """Every exactness test above runs float64, where exp(96) is fine. Training runs float32, where
+    it is inf, and the chunk kernel's masked pairs turn inf into NaN. Floor -3 at chunk 32 did
+    exactly that, forward and backward, with the whole suite green. So: decay pinned at the floor
+    on every token -- the worst case -- at the chunk size the block actually picks, in float32."""
+    torch.manual_seed(0)
+    m = SaryuV3LM(64, 128, 1, memory=True, mem_decay=True, mem_decay_channel=True,
+                  mem_alog=alog, chunk=32)
+    blk = m.mix[0]
+    with torch.no_grad():
+        torch.nn.init.normal_(blk.m_out.weight, std=0.02)
+        blk.ma_proj.bias.fill_(50.0 if alog else -50.0)       # g far below the floor / sigmoid 0
+    z = torch.randn(2, 96, 128, requires_grad=True)
+    try:
+        SaryuV3Block.USE_KERNEL = True
+        fast = blk.recall(z)
+        SaryuV3Block.USE_KERNEL = False
+        slow = blk.recall(z)
+    finally:
+        SaryuV3Block.USE_KERNEL = True
+    assert torch.isfinite(fast).all()
+    assert torch.allclose(fast, slow, atol=1e-4), (fast - slow).abs().max().item()
+    fast.sum().backward()
+    assert all(torch.isfinite(p.grad).all() for p in blk.parameters() if p.grad is not None)
+    assert torch.isfinite(z.grad).all()
+
+
+def test_memory_chunk_is_bounded_by_the_floor():
+    """A defaulted mem_chunk is halved into float32 range; an explicit one out of range raises."""
+    blk = SaryuV3LM(64, 128, 1, memory=True, mem_decay=True, mem_alog=True, chunk=32).mix[0]
+    assert blk.mem_chunk * -blk.mem_log_floor <= 80.0 and blk.mem_chunk == 16
+    with pytest.raises(ValueError):
+        SaryuV3LM(64, 128, 1, memory=True, mem_decay=True, mem_alog=True, chunk=32, mem_chunk=32)
+    old = SaryuV3LM(64, 128, 1, memory=True, mem_decay=True, chunk=32).mix[0]
+    assert old.mem_chunk == 32, 'the sigmoid form must keep its chunk'
+
+
+@pytest.mark.parametrize('bias', [True, False])
+def test_causal_conv_equals_the_conv1d_it_replaces(bias):
+    """causal_conv computes the depthwise causal Conv1d as shifted multiply-adds for speed; it must
+    agree with the module it reads its weights from, values and gradients."""
+    from saryu.model import causal_conv
+    torch.manual_seed(0)
+    conv = torch.nn.Conv1d(12, 12, 4, padding=3, groups=12, bias=bias).double()
+    x = torch.randn(3, 17, 12, dtype=torch.double, requires_grad=True)
+    ref = conv(x.transpose(1, 2))[..., :17].transpose(1, 2)
+    out = causal_conv(conv, x)
+    assert torch.allclose(out, ref, atol=1e-12)
+    g_ref = torch.autograd.grad(ref.sum(), [x, conv.weight])
+    g_out = torch.autograd.grad(out.sum(), [x, conv.weight])
+    assert all(torch.allclose(a, b, atol=1e-12) for a, b in zip(g_ref, g_out))
+
+
+@pytest.mark.parametrize('name', ['saryu_v4b_last.pt', 'saryu_25m.pt'])
+def test_released_checkpoints_reproduce_their_recorded_logits(name):
+    """Golden logits, recorded from the code before the 2026-09-22 kernel rewrite (482ad57). The
+    kernels are exact reformulations and must stay so; a finite-output check cannot tell."""
+    path = os.path.join(ROOT, 'checkpoints', name)
+    if not os.path.exists(path):
+        pytest.skip('checkpoint not present: ' + name)
+    gold = torch.load(os.path.join(ROOT, 'tests', 'golden_logits.pt'), weights_only=False)[name]
+    m, _ = load_checkpoint(path)
+    with torch.no_grad():
+        y = m.eval()(gold['x'])[0, -8:]
+    assert torch.allclose(y, gold['logits'], atol=1e-4), (y - gold['logits']).abs().max().item()

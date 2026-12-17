@@ -1,0 +1,38 @@
+THE REWRITE IS 1.27x ON THE T4 FOR THE MEMORY ARM AND FLAT FOR THE PLAIN MODEL. THE MEMORY ARM
+DOES NOT FIT AT BATCH 32, AS ESTIMATED, AND AT BATCH 16 IT TRAINS 2.2x FEWER TOKENS PER SESSION.
+================================================================================
+Registered before running (evidence/gpu_speed.py): after beats before on every shape; nn.Conv1d
+beats causal_conv on the GPU, so causal_conv should be CPU-only; memory at B=32 OOMs, B=16 fits.
+
+  after vs before    memory B=16: 1.749 -> 1.375 s/step, 1.27x. plain B=32: 1.235 -> 1.259, flat
+                     (+2%, inside what a 10-step median resolves). HALF HOLDS. The CPU gain was
+                     1.8x; on the GPU the plain model's level-1 kernel gains nothing from batching
+                     its solves, plausibly because the batched solve carries d+1 columns.
+  conv               FALSIFIED in our favour. nn.Conv1d is SLOWER on the T4 too (1.463 vs 1.375
+                     with memory) and costs 1.0-1.4 GB more peak. causal_conv stays everywhere.
+  memory             HOLDS. B=32 OOMs in every implementation; B=16 peaks at 11.3 GB. The CPU
+                     saved-tensor estimate (~21 GB / ~11 GB) was right, so train.py's ACCUM=2 is
+                     required for MEMORY=1 at the launch shape, not optional.
+
+WHAT IT MEANS FOR THE LAUNCH, at the measured throughput over a 9-hour session:
+  plain   13,009 tok/s  ->  ~421M tokens per session
+  memory   5,960 tok/s  ->  ~193M tokens per session (B=16 micro-batches; ACCUM=2 costs a bit more)
+So carrying the memory halves the data a session can train on. Whether that is worth it is the
+memory decision; see eff_mem.txt for what the memory buys per token at ctx 128.
+
+Peak memory: before -> after is +3% (9.82 -> 10.11 GB plain, 10.79 -> 11.26 memory).
+================================================================================
+
+GPU SPEED  d=512 nl=8 T=512 chunk 32, median of 10 steps (fwd+bwd+AdamW)
+Tesla T4, torch 2.10.0+cu128, 2026-09-23, kernel YOUR_KAGGLE_USERNAME/saryu-gpuspeed v1
+
+shape           impl           s/step  peak GB    tok/s  finite
+plain B=32      before          1.235     9.82   13,267  True
+plain B=32      after           1.259    10.11   13,009  True
+plain B=32      after+conv      1.275    11.11   12,851  True
+memory B=16     before          1.749    10.79    4,685  True
+memory B=16     after           1.375    11.26    5,960  True
+memory B=16     after+conv      1.463    12.63    5,601  True
+memory B=32     before            OOM
+memory B=32     after             OOM
+memory B=32     after+conv        OOM

@@ -1,0 +1,33 @@
+SHORT-CONV INIT AT N(0, 0.02), AS THE INCUMBENTS DO -- REGISTERED 2026-09-23, BEFORE ANY RUN
+================================================================================
+Qwen3-Next, Kimi Linear and FLA initialise every Conv1d at N(0, 0.02) with no bias. Ours used
+PyTorch's default: fan-in 4 gives weight std ~0.29 and bias uniform in +-0.5. On the plain model
+that is the one depthwise conv per layer in front of the transport, so it is the only one of the
+three changes from the incumbent comparison that can affect the launch. conv_init='normal' is
+opt-in; the default is unchanged, so existing runs and checkpoints reproduce.
+
+DESIGN. Plain model, launch shape, identical to ctx512_memory.txt's plain arm except CONV_INIT:
+NL=8 CTX=512 BS=32 CHUNK=32 TARGET_PARAMS=23.7M, STEPS=5720, AdamW 1e-3, WSD, seeds 0 and 1.
+Compared seed-for-seed with those runs (1.4234, 1.4085 bpc@512). The seed number pairs the runs,
+but the weights are not otherwise identical: the re-initialisation draws more random numbers, so
+the other layers' initial weights differ too.
+
+PREDICTION: a tie. The conv's scale is followed by projections and a norm on every path, so the
+init should wash out within a few hundred steps.
+DECISION RULE: adopt conv_init='normal' for the launch only if BOTH seeds beat their paired
+default run AND the mean gain exceeds 0.015 bpc@512 (the default's own seed spread). Anything
+less, keep the default: fewer changes before an 18-hour run.
+
+================================================================================
+RESULT, 2026-09-23. A TIE, AS PREDICTED. NOT ADOPTED; THE LAUNCH KEEPS THE DEFAULT INIT.
+================================================================================
+                    bpc@128   bpc@512   bpc@2048  bpc@8192   s/step
+  default   s0      1.5631    1.4234    1.4193    1.4193     1.305   (ctx512_memory.txt)
+  normal    s0      1.5668    1.4174    1.4149    1.4149     1.277
+  default   s1      1.5508    1.4085    1.4059    1.4059     1.341
+  normal    s1      1.5586    1.4152    1.4123    1.4123     1.467
+  (kernels saryu-convinit-s{0,1}; 0 non-finite steps)
+
+bpc@512: seed 0 better by 0.006, seed 1 worse by 0.007; means 1.4163 vs 1.4160. The rule needed
+both seeds better and a mean gain above 0.015. Neither held. The init washes out, as expected
+from the projection and norm after the conv on every path. conv_init stays available, off.

@@ -1,0 +1,18 @@
+SmolVLA LIBERO EVAL SETTINGS -- which lerobot-eval settings to use, 2026-09-29.
+
+Teacher HuggingFaceVLA/smolvla_libero, libero_object task 0, 10 episodes, seed 1000, one T4.
+n_action_steps = actions executed from each predicted 50-step chunk before the policy looks again
+(the checkpoint ships 1). Eval batch = environments run in parallel.
+
+  eval batch   n_action_steps   task 0 successes   s / episode   kernel
+  5            1                2 / 10             114           YOUR_KAGGLE_USERNAME/saryu-vla-object-b5 (full-suite run)
+  1            1                5 / 10             249           YOUR_KAGGLE_USERNAME/saryu-vla-diag-b1-n1
+  1            10               7 / 10              62           YOUR_KAGGLE_USERNAME/saryu-vla-diag-b1-n10
+  5            10               8 / 10              42           anushreekaushal/saryu-vla-diag-b5-n10
+
+READ: executing 10 actions per chunk is the fix that matters (2 -> 8 of 10 at batch 5, 5 -> 7 at batch 1)
+and makes evaluation 3-6x cheaper. Batch size matters less once n_action_steps = 10. Ten episodes on one
+task are noisy (+-15 points), but the direction agrees with the SmolVLA paper (10 steps best on LIBERO) and
+LeRobot issue #4614.
+DECISION: all future LIBERO evals, teacher and Saryu alike, use --policy.n_action_steps=10 at eval batch 5.
+The earlier numbers (teacher 60.8% avg; Saryu 87/57/42) used n_action_steps=1 and are superseded once rerun.

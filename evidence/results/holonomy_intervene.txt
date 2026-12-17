@@ -1,0 +1,39 @@
+DOES THE TRAINED SARYU MODEL USE ITS TRANSPORT? -- measure + intervene, no retraining, 2026-09-30
+evidence/holonomy_intervene.py on checkpoints/saryu_launch_plain_40k.pt (23.7M params, 8 layers, 8 heads,
+2 reflections per head, dh 64). Protocol of scripts/rescore.py: held-out enwik8, 64 windows, last 128 scored.
+Method after Grover & Bourgerie (KTH, ECCV 2026), "Do Sheaf Neural Networks Use Holonomy?".
+
+MEASURE (8 x 512 characters). beta: 0 = identity, 2 = pure reflection. |T-I|_F: two reflections max 2.83.
+  layer  beta mean  beta>1.5  beta<0.1  |T-I|_F  |[T_t,T_t+1]|_F
+  0      1.67       79%        2%       2.37     1.53
+  1      1.89       96%        0%       2.65     2.07
+  2      1.77       86%        0%       2.50     2.15
+  3      1.63       77%        3%       2.31     2.16
+  4      1.38       56%        3%       1.95     1.90
+  5      1.64       79%        4%       2.31     2.17
+  6      1.29       57%       12%       1.81     1.61
+  7      0.95       33%       17%       1.38     1.07
+  Transports are far from the identity and consecutive ones do not commute: order matters. The top layer
+  is the least curved.
+
+INTERVENE (all layers; freeze everything, change only the transports)
+  condition     what changes                                   bpc@512   bpc@2048
+  learned       nothing                                        1.2328    1.2300
+  mean_beta     strength fixed per layer, directions kept      1.2628    1.2615   (+0.03)
+  identity      no transport (state only decays + adds)        1.8897    1.8904   (+0.66)
+  constant      one content-independent transport per head     1.8883    1.8898   (+0.66)
+  shuffle       right transports, wrong tokens                 2.0953    2.1697   (+0.86 / +0.94)
+  random_axes   right strengths, random directions             2.2478    2.2181   (+1.01 / +0.99)
+  identity in one layer only (bpc@512): L0 1.3485 (+0.116) | L1 1.2664 | L2 1.2532 | L3 1.2514 |
+                                        L4 1.2884 | L5 1.2498 | L6 1.2843 | L7 1.2711
+
+READ
+  1. The trained model relies heavily on its transport: removing it costs +0.66 bpc (+53%), the same as
+     replacing it with a fixed, content-independent transport. Scrambling it (shuffle, random axes) is
+     worse than removing it. Every single layer's transport matters; layer 0's most.
+  2. What carries the information is the token-dependent DIRECTION of the reflections, not their
+     per-token strength (fixing beta per layer costs only +0.03).
+  3. This is the poster's step 2 and it shows RELIANCE, not NECESSITY. A trained model always degrades
+     when a part it was trained with is removed. Whether the transport is what makes Saryu better needs
+     step 3, the control: the same model trained from scratch with identity transports (beta = 0), at
+     the same budget. Only if that control is clearly worse can the paper say the curvature is useful.

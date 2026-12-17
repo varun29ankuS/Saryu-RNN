@@ -1,0 +1,29 @@
+Saryu-JEPA LIBERO-10 Clean v2 DINOv3 Head-to-Head (100 Live 3D MuJoCo Rollouts)
+=================================================================================
+Date: 2026-12-16
+Config: SUITE=libero_10, BACKBONE=dinov3_convnext_tiny (frozen 128x128), DEMOS=40,
+        STEPS=3500, BS=8, SEQ=16, AUG=1 (brightness/color only, max_shift=0),
+        log_std clamped [-1.5, 1.0], fp32 recurrent memory, N_EP=10 (100 rollouts).
+
+Kaggle Provenance:
+  - YOUR_KAGGLE_USERNAME/saryu-jepa-l10-d3-gru   (v2) -> COMPLETE (total_sec=9317.5s)
+  - YOUR_KAGGLE_USERNAME/saryu-jepa-l10-d3-saryu (v2) -> COMPLETE (total_sec=9574.2s)
+
+Scoreboard (100 Live 3D MuJoCo Episodes):
+  1. DINOv3 + GRU   (7.14M trainable): 34.0% (34/100) | 7/10 tasks | 10.33 ms/step
+     Train @3500: loss=0.1025, mae=0.0346, cos=0.936, cka=0.925, z_rank=7.3 (0 spikes)
+     Per-task: t0=0.0, t1=0.5, t2=0.8, t3=0.7, t4=0.1, t5=0.6, t6=0.0, t7=0.1, t8=0.0, t9=0.6
+
+  2. DINOv3 + Saryu (7.02M trainable): 19.0% (19/100) | 5/10 tasks | 11.39 ms/step
+     Train @3500: loss=0.0572, mae=0.0337, cos=0.942, cka=0.939, z_rank=7.0 (0 spikes)
+     Per-task: t0=0.0, t1=0.2, t2=0.3, t3=0.8, t4=0.0, t5=0.5, t6=0.0, t7=0.1, t8=0.0, t9=0.0
+
+Key Diagnostic Finding:
+  - Both bug fixes eliminated all NaNs/spikes and lifted DINOv3+GRU from 13% -> 34% (+21 pts).
+  - Offline on SEQ=16 training windows, Saryu beat GRU on EVERY metric (loss 0.057 vs 0.103,
+    MAE 0.0337 vs 0.0346, cos 0.942 vs 0.936, CKA 0.939 vs 0.925).
+  - Live over 380-step MuJoCo rollouts (24x longer than SEQ=16), GRU's forget gate naturally
+    bounds state horizon while Saryu's orthogonal reflections extrapolate 24x past training
+    length without ever seeing full-episode prefixes during training.
+  - Directly motivates Stage 4 (Saryu-Flow-JEPA), which trains Saryu on full-episode prefixes
+    (t=0..t, up to 400 frames) + 224x224 spatial cross-attention + Rectified Flow Matching.

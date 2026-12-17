@@ -1,0 +1,83 @@
+SmolVLA WITH SARYU IN THE ACTION EXPERT -- LIBERO-Object, 2026-09-29 (YOUR_KAGGLE_USERNAME/saryu-vla-saryu-run1).
+
+Start: HuggingFaceVLA/smolvla_libero (Apache-2.0). Patch (robotics/saryu_expert.py): all 16 self-attention
+layers of the action expert replaced by Saryu mixers (26.1M new params, zero-initialised output);
+cross-attention to the backbone and the backbone itself unchanged. Fine-tuned with LeRobot's own flow-matching
+loss on lerobot/libero: 4,000 steps, batch 16 (64K samples, ~0.23 epoch), 5.2 s/step on one T4 (5.8 h).
+Loss 1.166 (step 100) -> 0.400 (step 4,000), still falling slowly.
+
+  libero_object, 10 tasks x 10 episodes, eval batch 5, seed 1000
+    Saryu student          87.0%   (87 / 100)
+    teacher, same protocol 69.0%   (69 / 100; YOUR_KAGGLE_USERNAME/saryu-vla-object-b5, eval batch 5)
+    teacher smoke test     90%     (9 / 10, batch 1)
+    SmolVLA paper          96% on libero_object (arXiv 2506.01844)
+
+READ: with every self-attention layer of the action expert replaced by Saryu, the policy still completes
+87 of 100 LIBERO-Object episodes after less than a quarter of an epoch of fine-tuning. The action plan is
+now read by a fixed-size recurrent state; the scene is still looked up through cross-attention.
+Under the same protocol the student beats the teacher checkpoint by 18 points (87 vs 69). Not yet claimed
+that Saryu causes this: the student also got 4,000 extra fine-tuning steps on lerobot/libero, and our teacher
+reproduction runs well below the paper (spatial 71%, goal 70%, object 69%), so the extra steps alone may
+recover much of the gap. Control needed: the same 4,000 steps with SARYU_EXPERT=0 (attention kept), same eval.
+
+LIBERO-Long (libero_10), same 4,000-step checkpoint, eval only (anushreekaushal/saryu-vla-saryu-eval-long)
+  libero_10, 10 tasks x 5 episodes, eval batch 5, seed 1000
+    Saryu student          42.0%   (21 / 50; 16 Saryu layers confirmed loaded)
+    teacher, same protocol 33.0%   (33 / 100; YOUR_KAGGLE_USERNAME/saryu-vla-long-b5)
+    SmolVLA paper          71% on libero_10 (90/96/92/71 -> 87.3% avg)
+READ: the long, multi-step suite is the hardest for the checkpoint, as it is for every LIBERO policy.
+The student is 9 points above the teacher on Long (42 vs 33; the student ran 5 episodes per task, not 10).
+
+LIBERO-Spatial (libero_spatial), same 4,000-step checkpoint, eval only (YOUR_KAGGLE_USERNAME/saryu-vla-saryu-eval-spatial)
+  libero_spatial, 10 tasks x 10 episodes, eval batch 5, seed 1000
+    Saryu student          57.0%   (57 / 100; 16 Saryu layers confirmed loaded)
+    teacher, same protocol 71.0%   (71 / 100)
+    SmolVLA paper          90%
+READ: mixed so far. The student is 18 points above the teacher on Object (87 vs 69) and 14 below on
+Spatial (57 vs 71). The 4,000 fine-tuning steps sampled all four suites (~0.23 epoch), so neither gap is
+yet attributable to Saryu; the no-Saryu control (kaggle/vla-control-noSaryu) and a longer run decide it.
+
+SUMMARY (same protocol, 4,000-step student vs teacher as downloaded):
+  suite            student   teacher
+  libero_spatial   57.0%     71.0%
+  libero_object    87.0%     69.0%
+  libero_10        42.0%     33.0%   (student 50 episodes)
+  libero_goal      --        70.0%
+
+RE-SCORE AT n_action_steps=10, all four suites (YOUR_KAGGLE_USERNAME/saryu-vla-saryu-n10), 2026-10-01.
+Same 4,000-step Saryu checkpoint, eval only; 10 tasks x 10 episodes per suite, batch 5, seed 1000.
+(Kaggle returned only the tail of the log, so the "16 layers replaced" line is not in it; same code path as
+the eval-only runs above, which show it, and the scores differ from the teacher's on every suite.)
+
+  suite            Saryu student   teacher (as downloaded)   teacher + 4,000 steps, no Saryu (control)
+  libero_spatial   50%             55%                       --
+  libero_object    83%             72%                       78%
+  libero_goal      60%             71%                       --
+  libero_10        34%             45%                       --
+  average          56.8%           60.8%                     --
+
+READ, plainly: at matched settings the Saryu student is NOT better than the teacher overall (-4 points).
+It is ahead on Object (+11 over the teacher, +5 over the control that got the same extra training without
+Saryu; with 100 episodes per suite, +5 is within noise) and behind on Goal and Long (-11 each). The earlier
+Long result (42 vs 33) was at n_action_steps=1 and reverses here. The fair summary: replacing every
+self-attention layer of the action expert with Saryu keeps the policy working, at roughly the teacher's
+level, after a quarter of an epoch of fine-tuning -- not an improvement on it.
+Next that could change this: longer fine-tuning (loss was still falling), and the task memory and backbone
+runs, which start from this checkpoint.
+
+CONTINUED FINE-TUNE WITHOUT MEMORY, 3,500 MORE STEPS (YOUR_KAGGLE_USERNAME/saryu-vla-nomem-run1), 2026-10-03.
+From the 4,000-step Saryu checkpoint, batch 16, Saryu mixers at 3x lr; no image augmentation; n_action_steps=10.
+Loss 0.439 (first log) -> 0.398 (last). libero_10, 10 tasks x 10 episodes, batch 5, seed 1000:
+    4,000-step checkpoint     34%
+    + 3,500 steps (this run)  38%   (+4, within the ~±9-point noise of 100 episodes)
+READ: more fine-tuning alone barely moves Long. The matched run WITH task memory (YOUR_KAGGLE_USERNAME/saryu-vla-mem-run1,
+same steps and settings) is the comparison that decides whether memory helps.
+
+TASK MEMORY vs NO MEMORY, matched (YOUR_KAGGLE_USERNAME/saryu-vla-mem-run1 vs YOUR_KAGGLE_USERNAME/saryu-vla-nomem-run1), 2026-10-03.
+Both: 3,500 more steps from the 4,000-step Saryu checkpoint, batch 16, Saryu mixers 3x lr, no augmentation,
+libero_10, 10 tasks x 10 episodes, batch 5, seed 1000, n_action_steps=10.
+    no memory      38%   loss 0.398
+    task memory    42%   loss 0.396
+READ, plainly: +4 points is inside the ~±9-point noise of 100 episodes. Memory is not shown to help yet. It costs
+0.58M parameters and does no harm. A real test needs more episodes (all 4 suites or 3 seeds) or longer training with
+memory; the deck still does not claim "remembers the whole task".

@@ -1,0 +1,46 @@
+DOES THE MEMORY EARN ITS COST AT CTX 512? -- REGISTERED 2026-09-23, BEFORE ANY RUN
+================================================================================
+At ctx 128 the corrected memory ties plain per token (eff_mem.txt) and costs 2.2x per step on a
+T4 (gpu_speed.txt). ctx 128 has little to retrieve; 512 is the launch context. The launch question
+is which model a fixed amount of GPU time buys, so the arms get EQUAL T4 TIME, not equal tokens.
+
+DESIGN. scripts/train.py at the launch shape: NL=8 CTX=512 BS=32 CHUNK=32 TARGET_PARAMS=23.7M,
+AdamW 1e-3, WSD. Budget 2 T4-hours per arm, converted to steps from the measured T4 step times
+so a faster or slower Kaggle machine cannot bias it and each WSD schedule completes:
+    plain   1.259 s/step          -> STEPS=5720  (~93.7M tokens)
+    memory  2 x 1.375 s (ACCUM=2)  -> STEPS=2618  (~42.9M tokens)
+Seeds 0 and 1 per arm. Read: bpc@512 (and 128/2048/8192) on the validation split at the end.
+
+PREDICTION: plain wins at equal time -- bpc@512 lower on both seeds. The memory would have to cut
+bpc per token by more than the 2.2x token deficit costs, and at ctx 128 it cut nothing.
+WHAT WOULD CHANGE THE LAUNCH: memory lower than plain at bpc@512 on both seeds. Then it ships.
+Anything in between (split seeds, gap inside the seed spread) is a tie, and a tie at half the
+tokens means plain ships.
+CAVEAT, stated now: 2 hours is ~5% of the launch budget; a component that pays off late would
+not show here.
+
+================================================================================
+RESULT, 2026-09-23. PREDICTION HOLDS: PLAIN WINS bpc@512 ON BOTH SEEDS. THE MEMORY DOES NOT SHIP.
+================================================================================
+                  bpc@128   bpc@512   bpc@2048  bpc@8192   steps   s/step   T4 time   tokens
+  plain   s0      1.5631    1.4234    1.4193    1.4193     5720    1.305    2.07 h    93.7M
+  plain   s1      1.5508    1.4085    1.4059    1.4059     5720    1.341    2.13 h    93.7M
+  memory  s0      1.6432    1.4950    1.4870    1.4868     2618    2.306    1.68 h    42.9M
+  memory  s1      1.6158    1.4419    1.4341    1.4344     2618    2.420    1.76 h    42.9M
+  (kernels saryu-c512-{plain,memory}-s{0,1}; 0 non-finite steps in every run)
+
+THE DESIGN WAS NOT EQUAL TIME, and this has to be read with it. The memory's step time was
+converted from gpu_speed.txt as 2 x 1.375 s under ACCUM=2; it actually ran at 2.31-2.42 s. So the
+memory arm got ~80% of plain's T4 time, not 100%. Plain still wins both seeds, by 0.072 and
+0.033. The larger gap is unlikely to close with 20% more steps; the smaller one might partly.
+The launch decision does not depend on it: a tie at equal time would still mean plain, per the
+registration.
+
+WHAT THE MEMORY DOES BUY, per token. It reaches 1.442-1.495 on 42.9M tokens, where plain needs
+93.7M for 1.409-1.423. At the same step (2000, same tokens, both before WSD decay) its single-batch
+train bpc was lower on both seeds: 1.651 vs 1.703, 1.537 vs 1.616. Noisy, but the direction is
+consistent with P5 at ctx 128 (a tie per token there, ahead per token here). The memory's problem
+is its step cost, not what it learns per token. A kernel that brought its step near plain's
+would make it the better model; that is where the memory work goes after the launch.
+
+LAUNCH: plain. NL=8 CTX=512 BS=32 CHUNK=32, ~24M params, 2 sessions.

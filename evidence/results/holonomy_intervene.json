@@ -1,0 +1,105 @@
+{
+ "checkpoint": "saryu_launch_plain_40k.pt",
+ "measure": {
+  "0": {
+   "beta_mean": 1.674,
+   "beta_near_reflection": 0.793,
+   "beta_near_identity": 0.017,
+   "T_minus_I": 2.374,
+   "commutator": 1.532,
+   "beta_token_std": 0.26
+  },
+  "1": {
+   "beta_mean": 1.888,
+   "beta_near_reflection": 0.963,
+   "beta_near_identity": 0.0,
+   "T_minus_I": 2.65,
+   "commutator": 2.069,
+   "beta_token_std": 0.156
+  },
+  "2": {
+   "beta_mean": 1.774,
+   "beta_near_reflection": 0.858,
+   "beta_near_identity": 0.001,
+   "T_minus_I": 2.504,
+   "commutator": 2.151,
+   "beta_token_std": 0.261
+  },
+  "3": {
+   "beta_mean": 1.633,
+   "beta_near_reflection": 0.766,
+   "beta_near_identity": 0.028,
+   "T_minus_I": 2.309,
+   "commutator": 2.164,
+   "beta_token_std": 0.287
+  },
+  "4": {
+   "beta_mean": 1.375,
+   "beta_near_reflection": 0.561,
+   "beta_near_identity": 0.03,
+   "T_minus_I": 1.946,
+   "commutator": 1.904,
+   "beta_token_std": 0.349
+  },
+  "5": {
+   "beta_mean": 1.637,
+   "beta_near_reflection": 0.79,
+   "beta_near_identity": 0.038,
+   "T_minus_I": 2.307,
+   "commutator": 2.174,
+   "beta_token_std": 0.206
+  },
+  "6": {
+   "beta_mean": 1.287,
+   "beta_near_reflection": 0.567,
+   "beta_near_identity": 0.12,
+   "T_minus_I": 1.808,
+   "commutator": 1.613,
+   "beta_token_std": 0.343
+  },
+  "7": {
+   "beta_mean": 0.947,
+   "beta_near_reflection": 0.326,
+   "beta_near_identity": 0.168,
+   "T_minus_I": 1.382,
+   "commutator": 1.068,
+   "beta_token_std": 0.393
+  }
+ },
+ "bpc": {
+  "learned": {
+   "512": 1.2328,
+   "2048": 1.23
+  },
+  "identity": {
+   "512": 1.8897,
+   "2048": 1.8904
+  },
+  "shuffle": {
+   "512": 2.0953,
+   "2048": 2.1697
+  },
+  "random_axes": {
+   "512": 2.2478,
+   "2048": 2.2181
+  },
+  "mean_beta": {
+   "512": 1.2628,
+   "2048": 1.2615
+  },
+  "constant": {
+   "512": 1.8883,
+   "2048": 1.8898
+  }
+ },
+ "identity_per_layer_bpc512": {
+  "0": 1.3485,
+  "1": 1.2664,
+  "2": 1.2532,
+  "3": 1.2514,
+  "4": 1.2884,
+  "5": 1.2498,
+  "6": 1.2843,
+  "7": 1.2711
+ }
+}

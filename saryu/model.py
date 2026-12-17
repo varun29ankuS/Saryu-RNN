@@ -37,6 +37,12 @@ import torch.nn.functional as F
 
 NH, NHH = 2, 8      # n_h reflections per head, number of heads
 ALPHA_FLOOR = math.exp(-1.0)   # ~0.368; floor on the memory decay, see _recall_chunk
+ALOG_FLOOR = -3.0   # log-alpha floor of the A_log form; the value delta_gate_decay.txt measured
+# _recall_chunk forms exp(la_c - la_d) for EVERY pair in a chunk before masking, so the worst
+# entry is exp(mem_chunk * |log floor|) and float32 overflows at exp(88.7) -- to inf, then inf * 0
+# = NaN. Floor -3 at chunk 32 is 96: NaN forward and backward. Every exactness test runs float64
+# and passes there, so this bound is enforced at construction and not left to a test.
+MAX_LOG_SPREAD = 80.0
 CHUNK = 8           # chunk length of the parallel kernel
 
 
@@ -65,63 +71,63 @@ def _tri(kind, n, device, dtype):
 
 def chunkwise(h0, u, beta, a, b, C=CHUNK):
     """h_t = a_t T_t h_{t-1} + b_t, chunk-parallel. Inverse-free influence form; exact for
-    all beta (chunkwise.py: max err ~4e-7 over 15 configs)."""
+    all beta (chunkwise.py: max err ~4e-7 over 15 configs).
+
+    The chunk's start state h enters LINEARLY -- as h*sc0 on every row of the cumulative write,
+    and through the solve as (P h)*sc0 with P = Lmat^-1 U -- so every chunk's solve runs in one
+    batched call before the loop, and the loop only carries h across chunk boundaries with two
+    matvecs. It used to solve, exp and mask per chunk, 16 times per layer at the launch shape."""
     B, L, n_h, d = u.shape
-    outs = []
-    h = h0
-
-    def _masks(Lc):
-        """Index masks for a chunk of Lc timesteps; Lc < C for a partial final chunk."""
-        R = Lc * n_h
-        eye = torch.eye(R, device=u.device)
-        rr = torch.arange(R, device=u.device)[:, None]
-        jpos = torch.cat([torch.tensor([-1], device=u.device),
-                          (torch.arange(Lc, device=u.device) + 1) * n_h - 1])
-        amask = (jpos[None, :] < rr).to(u.dtype)
-        rmask = (rr < (torch.arange(Lc, device=u.device)[None, :] + 1) * n_h).to(u.dtype)
-        return R, eye, amask, rmask
-
-    # A length that is not a multiple of C ends in a PARTIAL chunk, which needs its own masks.
-    # Until 2026-09-16 this reshaped the short slice as if it were full and raised; every length
-    # used before then (128, 512, 12, 96, 384) happened to divide by 8, so it never fired.
-    full_len = min(C, L)
-    full = _masks(full_len)
-    for c0 in range(0, L, C):
-        Lc = min(C, L - c0)
-        R, eye, amask, rmask = full if Lc == full_len else _masks(Lc)
-        uc = u[:, c0:c0 + Lc].reshape(B, R, d)
-        bc_ = beta[:, c0:c0 + Lc].reshape(B, R)
-        ac = a[:, c0:c0 + Lc]
-        bb = b[:, c0:c0 + Lc]
-        # v3.1 NUMERICAL FIX: the naive alpha = cumprod(a) then b/alpha overflows when a
-        # chunk stacks strong writes (a small -> alpha ~ 1e-50). All PHYSICAL quantities are
-        # ratios alpha_t/alpha_j <= 1, so work in log space centered on the chunk mean: every
-        # exponential is then bounded by exp(range/2), which C=8 and a >= 0.1 keep < 1e5.
-        la = torch.cumsum(torch.log(ac.clamp_min(1e-6)), dim=1)          # [B,C]
-        ref = la.mean(dim=1, keepdim=True)
-        # Two exps, not exp-then-reciprocal. The reciprocal form was tried and measured: it saves
-        # an exp in forward and costs more in backward, where d(1/x) = -grad/x^2 is two muls
-        # against exp's one. Net +64 mul per two steps. Kept as written.
-        sc_in = torch.exp(-(la - ref))                                   # 1/alpha_j, centered
-        sc_out = torch.exp(la - ref)                                     # alpha_t, centered
-        sc0 = torch.exp(ref)                                             # e_0 carries alpha_0=1
-        E = torch.cat([h[:, None, :] * sc0[:, :, None],
-                       bb * sc_in[:, :, None]], dim=1)
-        Ue = torch.einsum('brd,bjd->brj', uc, E)
-        rhs = (Ue * amask).sum(-1)
-        G = torch.einsum('brd,bsd->brs', uc, uc)
-        # torch.tril, NOT a cached mask-multiply. Swapping it for one was tried and measured: it
-        # removed 80 tril calls and added 128 mul calls per two steps, a net ~0.3% -- inside the
-        # noise, and more ops. Caching a CONSTRUCTED constant is a win; replacing one fused kernel
-        # with a multiply is not.
-        Lmat = eye.expand(B, R, R) + torch.tril(G * bc_[:, None, :], diagonal=-1)
-        y = torch.linalg.solve_triangular(Lmat, rhs[:, :, None], upper=False)[:, :, 0]
-        Ecum = torch.cumsum(E, dim=1)[:, 1:]
-        corr = torch.einsum('brd,brj->bjd', uc, (bc_ * y)[:, :, None] * rmask)
-        hc = (Ecum - corr) * sc_out[:, :, None]
-        outs.append(hc)
-        h = hc[:, -1]
-    return torch.cat(outs, 1)
+    # A length that is not a multiple of C is padded with IDENTITY steps -- beta = 0 (no
+    # reflection), a = 1 (no decay), b = 0 (no write) -- so the state passes through unchanged
+    # and the padded outputs are dropped. (Until 2026-09-16 a partial final chunk raised; every
+    # length used before then happened to divide by 8.)
+    pad = (-L) % C
+    if pad:
+        u = F.pad(u, (0, 0, 0, 0, 0, pad))
+        beta, b = F.pad(beta, (0, 0, 0, pad)), F.pad(b, (0, 0, 0, pad))
+        a = F.pad(a, (0, pad), value=1.0)
+    N, R = (L + pad) // C, C * n_h
+    uc, bc_ = u.reshape(B, N, R, d), beta.reshape(B, N, R)
+    bb = b.reshape(B, N, C, d)
+    rr = torch.arange(R, device=u.device)[:, None]
+    jpos = (torch.arange(C, device=u.device) + 1) * n_h - 1
+    amask = (jpos[None, :] < rr).to(u.dtype)                  # [R,C]: writes a row has seen
+    rmask = (rr <= jpos[None, :]).to(u.dtype)                 # [R,C]: rows inside step j
+    # v3.1 NUMERICAL FIX: the naive alpha = cumprod(a) then b/alpha overflows when a chunk stacks
+    # strong writes (a small -> alpha ~ 1e-50). All PHYSICAL quantities are ratios
+    # alpha_t/alpha_j <= 1, so work in log space centred on the chunk mean: every exponential is
+    # then bounded by exp(C |log a_min| / 2) -- exp(37) at C=32 and the gate cap 0.9.
+    la = torch.cumsum(torch.log(a.reshape(B, N, C).clamp_min(1e-6)), dim=-1)
+    ref = la.mean(dim=-1, keepdim=True)
+    # Two exps, not exp-then-reciprocal. The reciprocal form was tried and measured: it saves an
+    # exp in forward and costs more in backward, where d(1/x) = -grad/x^2 is two muls against
+    # exp's one. Net +64 mul per two steps. Kept as written.
+    sc_in, sc_out = torch.exp(-(la - ref)), torch.exp(la - ref)       # 1/alpha_j, alpha_t
+    sc0 = torch.exp(ref)[..., None]                                   # [B,N,1,1]
+    Eb = bb * sc_in[..., None]
+    rhs = (torch.einsum('bnrd,bnjd->bnrj', uc, Eb) * amask).sum(-1)
+    G = torch.einsum('bnrd,bnsd->bnrs', uc, uc)
+    # torch.tril, NOT a cached mask-multiply: swapping it for one was measured at +0.3%, in the
+    # noise and with more ops. Caching a CONSTRUCTED constant is a win; replacing a fused op is not.
+    Lmat = _tri('eye', R, u.device, u.dtype) + torch.tril(G * bc_[..., None, :], diagonal=-1)
+    YP = torch.linalg.solve_triangular(Lmat, torch.cat([rhs[..., None], uc], -1), upper=False)
+    y, P = YP[..., 0], YP[..., 1:]
+    base = (torch.cumsum(Eb, dim=2)
+            - torch.einsum('bnrd,bnrj->bnjd', uc, (bc_ * y)[..., None] * rmask)) * sc_out[..., None]
+    ub = uc * bc_[..., None]
+    s_last = sc_out[..., -1:] * sc0[..., 0]                            # [B,N,1]
+    h, starts = h0, []
+    for bl, sl, ubn, Pn in zip(base[:, :, -1].unbind(1), s_last.unbind(1), ub.unbind(1),
+                               P.unbind(1)):                   # unbind: see _recall_chunk
+        starts.append(h)
+        # the last row of the chunk, as a function of its start state
+        h = bl + sl * (h - torch.einsum('brd,br->bd', ubn, torch.einsum('brd,bd->br', Pn, h)))
+    H0 = torch.stack(starts, 1)                                        # [B,N,d]
+    yh = torch.einsum('bnrd,bnd->bnr', P, H0)[..., None] * rmask       # [B,N,R,C]
+    hc = base + sc_out[..., None] * sc0 * (H0[:, :, None] - torch.einsum('bnrd,bnrj->bnjd',
+                                                                          ub, yh))
+    return hc.reshape(B, N * C, d)[:, :L]
 
 
 def sequential_nl(h0, u, beta, a, b, kind='tanh', k=None):
@@ -184,6 +190,20 @@ def sequential(h0, u, beta, a, b):
 
 
 # ------------------------------------------------------------ v3 block
+def causal_conv(conv, x):
+    """conv(x.transpose(1, 2))[..., :L].transpose(1, 2) for a depthwise causal Conv1d, as K shifted
+    multiply-adds on [B, L, C] -- same parameters, same result. PyTorch's depthwise convolution
+    backward was 15% of a CPU training step at the launch shape; this has no transposes and its
+    backward is elementwise."""
+    K, L = conv.kernel_size[0], x.shape[1]
+    xp = F.pad(x, (0, 0, K - 1, 0))
+    w = conv.weight[:, 0]                                     # [C, K]
+    y = xp[:, K - 1:K - 1 + L] * w[:, K - 1]
+    for i in range(K - 1):
+        y = y + xp[:, i:i + L] * w[:, i]
+    return y if conv.bias is None else y + conv.bias
+
+
 class RMSNorm(nn.Module):
     def __init__(self, d):
         super().__init__()
@@ -203,7 +223,7 @@ class SaryuV3Block(nn.Module):
                  orth_axes=False, beta_init=math.pi, bind_n=1, bind_sign=False,
                  memory=False, mem_dk=None, mem_neg_eig=False, mem_chunk=None,
                  mem_decay=False, mem_decouple=False, mem_decay_channel=False,
-                 mem_ogate=True, mem_alog=False):
+                 mem_ogate=True, mem_alog=False, conv_init='default', mem_presence=False):
         """timescales / write_scale are OFF by default: the defaults are the trained configuration,
         so the released checkpoints load and reproduce exactly. They address the measured limit that
         the trained models stop using context at about 512 characters
@@ -375,6 +395,17 @@ class SaryuV3Block(nn.Module):
             self.mem_ogate = mem_ogate
             self.m_out = nn.Linear(inner, d, bias=False)
             nn.init.zeros_(self.m_out.weight)     # no-op at init, as r_out is below
+            # PRESENCE (after Navya-Nyaya's abhava: an absence is a fact with a subject, not a
+            # zero). The read is RMS-normalised per head before it is used, and that normalisation
+            # erases the one thing that says whether anything was stored under the query: a key
+            # never written reads ~0, which the norm scales up to a unit-size vector of noise,
+            # indistinguishable from a real recall. With this on, the log of each head's read
+            # magnitude BEFORE the norm reaches the output through its own zero-initialised
+            # projection, so turning it on is a no-op at step 0.
+            self.mem_presence = mem_presence
+            self.m_pres = nn.Linear(self.H, d, bias=False) if mem_presence else None
+            if mem_presence:
+                nn.init.zeros_(self.m_pres.weight)
             self.mem_neg_eig = mem_neg_eig
             self.mem_decay, self.mem_decouple = mem_decay, mem_decouple
             self.mem_decay_channel = mem_decay_channel
@@ -388,6 +419,14 @@ class SaryuV3Block(nn.Module):
             # not survive being tested. Adding the memory does move the shared optimum down from
             # the level-1-only figure of 32-64 (results/kernel_profile.txt) to 16-32.
             self.mem_chunk = mem_chunk or chunk
+            self.mem_log_floor = ALOG_FLOOR if mem_alog else math.log(ALPHA_FLOOR)
+            if mem_decay:
+                # a defaulted chunk is halved into range; an explicit one that overflows is an error
+                while mem_chunk is None and self.mem_chunk * -self.mem_log_floor > MAX_LOG_SPREAD:
+                    self.mem_chunk //= 2
+                if self.mem_chunk * -self.mem_log_floor > MAX_LOG_SPREAD:
+                    raise ValueError(f'mem_chunk {self.mem_chunk} x log floor '
+                                     f'{self.mem_log_floor} overflows float32; see MAX_LOG_SPREAD')
 
         self.sig2, self.sig2_anti = sig2, sig2_anti
         if sig2:
@@ -418,13 +457,24 @@ class SaryuV3Block(nn.Module):
         self.s_proj = nn.Linear(d, d, bias=False) if bind_sign else None
         if bind_sign:
             nn.init.normal_(self.s_proj.weight, std=d ** -0.5)
+        # SHORT-CONV INIT. PyTorch's default for a depthwise kernel of 4 has fan-in 4, so weights
+        # have std ~0.29 and the bias is uniform in +-0.5. Qwen3-Next, Kimi Linear and FLA all
+        # initialise every Conv1d at N(0, 0.02) with no bias (conv_bias=False; _init_weights).
+        # 'normal' does that, keeping the bias parameter at zero so checkpoints keep their keys.
+        if conv_init == 'normal':
+            convs = [self.conv] + ([self.mk_conv, self.mv_conv, self.mq_conv] if memory else [])
+            for c in convs:
+                nn.init.normal_(c.weight, std=0.02)
+                nn.init.zeros_(c.bias)
+        elif conv_init != 'default':
+            raise ValueError(f'conv_init must be default or normal, not {conv_init!r}')
 
     def _sign(self, z):
         """Straight-through sign: +-1 forward, identity gradient."""
         x = self.s_proj(z)
         return x + (torch.sign(x) - x).detach()
 
-    def mix(self, z, ve=None, gate_lb=None):
+    def mix(self, z, ve=None, gate_lb=None, dur=None):
         """returns u [B,L,H,nh,dh], beta [B,L,H,nh], a [B,L,H], b [B,L,H,dh]"""
         B, L, _ = z.shape
         u = F.normalize(self.v_proj(z).view(B, L, self.H, self.nh, self.dh), dim=-1)
@@ -536,13 +586,33 @@ class SaryuV3Block(nn.Module):
         if self.bind_sign:
             c = self._sign(z).view(B, L, self.H, self.dh) * c      # bind by the token's sign vector
         gw = g if self.w_raw is None else g * F.softplus(self.w_raw).clamp(max=4.0)
+        if dur is not None:
+            # MATRA CLOCK (after Pingala's prosody, which measures length in matras -- a light
+            # syllable 1, a heavy one 2 -- not in syllables). A token that stands for m units of
+            # text keeps (1-g)^m of the state instead of (1-g), and writes in proportion to what
+            # it forgot, so the update is still a convex mix; the state forgets per unit of
+            # CONTENT rather than per token. dur = 1 everywhere is exactly the model above.
+            m_ = dur[..., None].to(g.dtype)                              # [B,L,1] -> per head
+            keep = (1.0 - g) ** m_
+            scale = torch.where(g > 1e-6, (1.0 - keep) / g.clamp_min(1e-6), m_.expand_as(g))
+            return u, beta, keep, (gw * scale)[..., None] * c
         return u, beta, 1.0 - g, gw[..., None] * c
 
-    def forward(self, x, ve=None, gate_lb=None):
+    def forward(self, x, ve=None, gate_lb=None, dur=None, keep=None):
+        # keep [B, L] (1 = real token, 0 = padding): a padded step HOLDS the state (no reflection,
+        # no decay, no write) and contributes nothing to the convolution, so padding in the middle
+        # of a sequence is invisible to the recurrence. None = every step is real (the default).
         B, L, _ = x.shape
         z = self.ln(x)
-        z = self.conv(z.transpose(1, 2))[:, :, :L].transpose(1, 2)
-        u, beta, a, b = self.mix(z, ve, gate_lb)
+        if keep is not None:
+            m = keep.to(z.dtype)
+            z = z * m[..., None]
+        z = causal_conv(self.conv, z)
+        u, beta, a, b = self.mix(z, ve, gate_lb, dur)
+        if keep is not None:
+            beta = beta * m[..., None, None]
+            a = a * m[..., None] + (1 - m[..., None])
+            b = b * m[..., None, None]
         # fold heads into batch for the kernel
         uf = u.permute(0, 2, 1, 3, 4).reshape(B * self.H, L, self.nh, self.dh)
         bf_ = beta.permute(0, 2, 1, 3).reshape(B * self.H, L, self.nh)
@@ -562,6 +632,8 @@ class SaryuV3Block(nn.Module):
         y = self.out(s * F.silu(self.og(z)))
         if self.memory:
             y = y + self.m_out(self.recall(z))
+            if self.mem_presence:
+                y = y + self.m_pres(self._presence)
         return y + self.r_out(self.level2(z)) if self.sig2 else y
 
     @staticmethod
@@ -613,37 +685,49 @@ class SaryuV3Block(nn.Module):
         eye = _tri('eye', chunk, k.device, k.dtype)
         strict = _tri('strict', chunk, k.device, k.dtype)
         incl = _tri('incl', chunk, k.device, k.dtype)
+        # EVERYTHING THAT DOES NOT TOUCH THE STATE, FOR ALL CHUNKS AT ONCE. [B,H,N,C,...]
+        ref = la.mean(dim=-2, keepdim=True)                     # [B,H,N,1,dk], per key channel
+        up, dn = torch.exp(la - ref), torch.exp(-(la - ref))
+        eref = torch.exp(ref)
+        # CENTRED factors, used only where the centring cancels; and FULL factors, used where
+        # it does not. G and QK contract over dk, and inside that sum eref[c] * (1/eref[c])
+        # cancels CHANNEL BY CHANNEL -- so the centred forms are exact there. Anything that
+        # contracts S against k or q does NOT cancel, and needs the full k^ = A*k, q^ = A*q.
+        # Applying eref AFTER those contractions was the bug an independent-reference test
+        # caught; the zero-init of ma_proj had made alpha constant across dk, so the
+        # chunk-vs-sequential check never exercised a genuinely per-channel decay.
+        kh, kt_, qh = k * up, k * dn, q * up                    # centred k^, k~, q^
+        kh_f, kt_f, qh_f = kh * eref, kt_ / eref, qh * eref     # full k^, k~, q^
+        G = torch.einsum('bhnck,bhndk->bhncd', kh, kt_) * strict
+        M = eye + bt[..., None] * G                                            # unit lower tri
+        QK = torch.einsum('bhnck,bhndk->bhncd', qh, kt_) * incl
+        # The solve is LINEAR in the state: M U = bw V - b (K^ S^T) splits into
+        #     U = U0 - W S^T,   U0 = M^-1 (bw V),   W = M^-1 (b K^)
+        # and neither U0 nor W depends on S, so one batched solve covers every chunk and the
+        # sequential loop below is two matmuls per chunk -- no solve, no exp. (The per-chunk
+        # solve this replaced was a third of the forward pass at the launch shape.)
+        UW = torch.linalg.solve_triangular(
+            M, torch.cat([bw[..., None] * v, bt[..., None] * kh_f], -1),
+            upper=False, unitriangular=True)
+        U0, W = UW[..., :dk], UW[..., dk:]
+        decay = torch.exp(la[..., -1, :])[..., None, :]         # [B,H,N,1,dk]
         S = torch.zeros(B, H, dk, dk, device=k.device, dtype=k.dtype)
-        outs = []
-        for n in range(N):
-            kn, vn, qn, bn = k[:, :, n], v[:, :, n], q[:, :, n], bt[:, :, n]
-            bwn, lan = bw[:, :, n], la[:, :, n]                 # lan: [B,H,C,dk]
-            ref = lan.mean(dim=-2, keepdim=True)                # [B,H,1,dk], per key channel
-            up, dn = torch.exp(lan - ref), torch.exp(-(lan - ref))
-            eref = torch.exp(ref)                               # [B,H,1,dk]
-            # CENTRED factors, used only where the centring cancels; and FULL factors, used where
-            # it does not. G and QK contract over dk, and inside that sum eref[c] * (1/eref[c])
-            # cancels CHANNEL BY CHANNEL -- so the centred forms are exact there. Anything that
-            # contracts S against k or q does NOT cancel, and needs the full k^ = A*k, q^ = A*q.
-            # Applying eref AFTER those contractions was the bug an independent-reference test
-            # caught; the zero-init of ma_proj had made alpha constant across dk, so the
-            # chunk-vs-sequential check never exercised a genuinely per-channel decay.
-            kh, kt_, qh = kn * up, kn * dn, qn * up             # centred k^, k~, q^
-            kh_f, kt_f, qh_f = kh * eref, kt_ / eref, qh * eref  # full k^, k~, q^
-            G = torch.einsum('bhck,bhdk->bhcd', kh, kt_) * strict
-            M = eye + bn[..., None] * G                                        # unit lower tri
-            Sk = torch.einsum('bhvk,bhck->bhcv', S, kh_f)
-            rhs = bwn[..., None] * vn - bn[..., None] * Sk
-            U = torch.linalg.solve_triangular(M, rhs, upper=False, unitriangular=True)
-            QK = torch.einsum('bhck,bhdk->bhcd', qh, kt_) * incl
-            outs.append(torch.einsum('bhvk,bhck->bhcv', S, qh_f)
-                        + torch.einsum('bhcd,bhdv->bhcv', QK, U))
-            S = (S + torch.einsum('bhcv,bhck->bhvk', U, kt_f))                 * torch.exp(lan[:, :, -1, :])[..., None, :]
-        o = torch.stack(outs, 2).permute(0, 2, 3, 1, 4).reshape(B, N * chunk, H, dk)
+        Us, Ss = [], []
+        # unbind, not x[:, :, n]: each slice's backward allocates a zeroed full-size gradient,
+        # which was ~17% of a CPU step as fill_/copy_. unbind's backward is one stack.
+        for u0, w, kt, dec in zip(U0.unbind(2), W.unbind(2), kt_f.unbind(2), decay.unbind(2)):
+            Ss.append(S)                                        # the state entering the chunk
+            U = u0 - torch.einsum('bhvk,bhck->bhcv', S, w)
+            Us.append(U)
+            S = (S + torch.einsum('bhcv,bhck->bhvk', U, kt)) * dec
+        S0, U = torch.stack(Ss, 2), torch.stack(Us, 2)
+        o = (torch.einsum('bhnvk,bhnck->bhncv', S0, qh_f)
+             + torch.einsum('bhncd,bhndv->bhncv', QK, U))
+        o = o.permute(0, 2, 3, 1, 4).reshape(B, N * chunk, H, dk)
         return o[:, :L]
 
     def _mconv(self, conv, v, L):
-        return conv(v.transpose(1, 2))[..., :L].transpose(1, 2)
+        return causal_conv(conv, v)
 
     def recall(self, z):
         """S_t = S_{t-1}(I - b k k^T) + b v k^T per head; read o_t = S_t q_t.
@@ -681,12 +765,12 @@ class SaryuV3Block(nn.Module):
             if self.mem_alog:
                 # g in at least float32 whatever the compute dtype (both shipped models upcast
                 # here; a half-precision softplus of a tiny dt_bias loses the timescale), then
-                # the SAME floor as the sigmoid form: a clamp on log-alpha at log(ALPHA_FLOOR).
-                # The surrogate that measured this clamped at -3; the floor is separate work.
+                # a clamp on log-alpha at ALOG_FLOOR = -3, the value the surrogate measured (the
+                # field uses -5, which this kernel reaches only at chunk <= 16; see MAX_LOG_SPREAD).
                 ft = torch.promote_types(z.dtype, torch.float32)
                 a = self.ma_proj(z).to(ft).view(B, L, H, -1) + self.dt_bias.to(ft).view(H, -1)
                 g = -self.A_log.to(ft).exp()[:, None] * F.softplus(a)
-                alpha = torch.exp(g.clamp(min=math.log(ALPHA_FLOOR))).to(z.dtype)
+                alpha = torch.exp(g.clamp(min=self.mem_log_floor)).to(z.dtype)
                 alpha = alpha.reshape(B, L, -1)
             else:
                 alpha = ALPHA_FLOOR + (1.0 - ALPHA_FLOOR) * torch.sigmoid(self.ma_proj(z))
@@ -709,6 +793,8 @@ class SaryuV3Block(nn.Module):
                 S = S + torch.einsum('bhv,bhk->bhvk', bw * vt - be * Sk, kt)
                 outs.append(torch.einsum('bhvk,bhk->bhv', S, qt))
             o = torch.stack(outs, 1)
+        if self.mem_presence:                               # how much the query found, pre-norm
+            self._presence = torch.log(o.norm(dim=-1) + 1e-6)          # [B,L,H]
         o = self.mnorm(o)                                   # normalise, then the learned weight
         if self.mz_proj is not None:
             o = o * F.silu(self.mz_proj(z).view(B, L, H, dk))    # ... and only then the gate
@@ -880,15 +966,21 @@ class SaryuV3LM(nn.Module):
                  orth_axes=False, beta_init=math.pi, bind_n=1, bind_sign=False,
                  memory=False, mem_dk=None, mem_neg_eig=False, mem_chunk=None,
                  mem_decay=False, mem_decouple=False, mem_decay_channel=False,
-                 mem_ogate=True, mem_alog=False,
+                 mem_ogate=True, mem_alog=False, conv_init='default', mem_presence=False,
                  gate_lb=False, attn_every=None, attn_heads=4, attn_kv_heads=None,
+                 bo_prelude=0, bo_coda=0, grow_passes=False,
                  attn_rope_frac=0.5, attn_gate=True, attn_qk_norm=True):
         """nh (reflections per head) and H default to the trained configuration, so the released
         checkpoints load unchanged. They are exposed because nh is the knob the trace law is about
         (evidence/results/trace_law.txt): overlap ~ exp(-2 nh / dh), so nh trades state tracking
         against binding capacity. Nothing could vary it here before, which meant the law had never
         been tested in a trained language model -- see evidence/nh_sweep.py."""
+        # Every constructor argument, saved into checkpoints so load_checkpoint rebuilds the model
+        # exactly. Inferring it from weight names cannot see a flag that adds no weight: orth_axes,
+        # state_nl, write_topk and gate_cap all reloaded silently wrong (logits off by up to 1.7).
+        config = {k: v for k, v in locals().items() if k not in ('self', '__class__')}
         super().__init__()
+        self.config = config
         self.emb = nn.Embedding(vocab, d)
         nn.init.normal_(self.emb.weight, std=0.02)
         self.vemb = nn.Embedding(vocab, d) if use_vemb else None
@@ -897,22 +989,24 @@ class SaryuV3LM(nn.Module):
         # attn_every=k replaces every k-th block with attention: k=4 is the 3:1 ratio that
         # Qwen3-Next and Kimi Linear independently landed on. None leaves the stack pure, and
         # must stay bit-identical to the pre-hybrid model -- a test asserts exactly that.
+        # attn_every=1 is a pure transformer with the same embeddings, FFN and head: the matched
+        # baseline for the training runs.
         self.attn_every = attn_every
         self.is_attn = [attn_every is not None and (i + 1) % attn_every == 0 for i in range(nl)]
         self.n_rec = sum(not a for a in self.is_attn)
-        if attn_every is not None and self.n_rec == 0:
-            raise ValueError('attn_every leaves no recurrent layers')
+        if gate_lb and self.n_rec == 0:
+            raise ValueError('gate_lb needs recurrent layers; attn_every leaves none')
         rec_kw = dict(nh=nh, H=H, carve=carve, bind_write=bind_write,
                       gate_cap=gate_cap, write_topk=write_topk,
                       state_nl=state_nl, state_topk=state_topk,
                       orth_axes=orth_axes, beta_init=beta_init,
                       bind_n=bind_n, bind_sign=bind_sign,
                       sig2=sig2, sig2_anti=sig2_anti,
-                      memory=memory, mem_dk=mem_dk,
+                      memory=memory, mem_dk=mem_dk, conv_init=conv_init,
                       mem_neg_eig=mem_neg_eig, mem_chunk=mem_chunk,
                       mem_decay=mem_decay, mem_decouple=mem_decouple,
                       mem_decay_channel=mem_decay_channel, mem_ogate=mem_ogate,
-                      mem_alog=mem_alog,
+                      mem_alog=mem_alog, mem_presence=mem_presence,
                       timescales=timescales, write_scale=write_scale,
                       gate_w_scale=gate_w_scale, chunk=chunk,
                       freeze_gate_bias=freeze_gate_bias,
@@ -932,6 +1026,22 @@ class SaryuV3LM(nn.Module):
         # bound to a block that cannot use it or skip a rung of the ladder -- silently, since
         # both still run. n_rec == nl whenever attn_every is None, so the pure model is unchanged.
         self.gamma = nn.Parameter(torch.zeros(self.n_rec, H)) if gate_lb else None
+        # BOUNDARY OPERATOR AND GROWTH (after Chen, Vegesna, Dahal, Wilson 2026, arXiv 2609.19107;
+        # A/B on Saryu blocks in evidence/results/growth_result.json). Off unless bo_prelude > 0.
+        # The stack is split into a PRELUDE of bo_prelude blocks whose output is e, a CORE, and a
+        # CODA of bo_coda blocks; BO(h, e) = RMSNorm(h) + alpha e runs before the core and before
+        # the coda. With grow_passes the core is two passes of equal size and the SECOND IS
+        # DORMANT until grow() copies the first into it: the model is built at its final shape,
+        # so checkpoints never change shape, and whether it has grown is a saved buffer.
+        self.bo_prelude, self.bo_coda, self.grow_passes = bo_prelude, bo_coda, grow_passes
+        if bo_prelude:
+            core = nl - bo_prelude - bo_coda
+            if core < 1 or (grow_passes and core % 2):
+                raise ValueError(f'nl={nl} leaves a core of {core} blocks; growth needs an even core')
+            self.bo_alpha = nn.Parameter(torch.ones(()))
+            self.register_buffer('grown', torch.zeros((), dtype=torch.long))
+        elif grow_passes:
+            raise ValueError('grow_passes needs bo_prelude > 0 (the prelude-core-coda split)')
         self.lnf = nn.LayerNorm(d)
         self.head = nn.Linear(d, vocab)
         self.d, self.nl = d, nl
@@ -950,16 +1060,52 @@ class SaryuV3LM(nn.Module):
         beta = torch.cumsum(torch.softmax(self.gamma, dim=0), dim=0)
         return beta - beta[:1]
 
-    def forward(self, idx):
+    def _pass2(self):
+        """Indices of the second core pass (dormant until grow()), or an empty range."""
+        if not self.grow_passes:
+            return range(0)
+        half = (self.nl - self.bo_prelude - self.bo_coda) // 2
+        return range(self.bo_prelude + half, self.bo_prelude + 2 * half)
+
+    @torch.no_grad()
+    def grow(self):
+        """Activate the second core pass as an untied copy of the first."""
+        p2 = self._pass2()
+        for j in p2:
+            src = j - len(p2)
+            self.mix[j].load_state_dict(self.mix[src].state_dict())
+            self.ffn[j].load_state_dict(self.ffn[src].state_dict())
+        self.grown.fill_(1)
+
+    def blocks_run(self):
+        """Blocks executed per forward: the compute that growth changes."""
+        return self.nl - (len(self._pass2()) if self.grow_passes and not int(self.grown) else 0)
+
+    def _bo(self, h, e):
+        return F.rms_norm(h, (h.shape[-1],)) + self.bo_alpha * e
+
+    def forward(self, idx, dur=None):
+        """dur [B,L] (optional): per-token duration for the matra clock; see SaryuV3Block.mix."""
         x = self.emb(idx)
         ve = self.vemb(idx) if self.vemb is not None else None
         lb = self.gate_bounds() if self.gamma is not None else None
         ri = 0
-        for a, m, f in zip(self.is_attn, self.mix, self.ffn):
+        dormant = set(self._pass2()) if self.grow_passes and not int(self.grown) else set()
+        e = None
+        for i, (a, m, f) in enumerate(zip(self.is_attn, self.mix, self.ffn)):
+            if self.bo_prelude:
+                if i == self.bo_prelude:                              # end of the prelude
+                    e = x
+                if i in dormant:
+                    ri += 0 if a else 1
+                    continue
+                if i == self.bo_prelude or i == self.nl - self.bo_coda or (
+                        self.grow_passes and i == self._pass2().start):
+                    x = self._bo(x, e)                                # before each pass, the coda
             if a:
                 x = x + m(x)                       # attention block: no ve, no gate bound
             else:
-                x = x + m(x, ve, None if lb is None else lb[ri])
+                x = x + m(x, ve, None if lb is None else lb[ri], dur)
                 ri += 1                            # the ladder advances only over recurrent layers
             x = x + f(x)
         return self.head(self.lnf(x))
@@ -976,11 +1122,59 @@ class SaryuV3LM(nn.Module):
         return self.d * self.n_rec + kv
 
 
+class GRULM(nn.Module):
+    """GRU baseline with pre-norm and a residual per layer, NOT a bare stacked nn.GRU.
+
+    Saryu and the transformer both get pre-norm and residuals, so the GRU gets them too. The bare
+    version is a known-weak baseline: it reached bpc 5.07 at 1M tokens where saryu-plain was at
+    2.20 (evidence/efficiency.py), and a win over it measured the harness, not the architecture."""
+    kind = 'gru'
+
+    def __init__(self, vocab, d, nl):
+        super().__init__()
+        self.config = dict(vocab=vocab, d=d, nl=nl)
+        self.emb = nn.Embedding(vocab, d)
+        nn.init.normal_(self.emb.weight, std=0.02)
+        self.lns = nn.ModuleList([nn.LayerNorm(d) for _ in range(nl)])
+        self.rnns = nn.ModuleList([nn.GRU(d, d, batch_first=True) for _ in range(nl)])
+        self.lnf = nn.LayerNorm(d)
+        self.head = nn.Linear(d, vocab)
+        self.d, self.nl = d, nl
+
+    def forward(self, idx):
+        x = self.emb(idx)
+        for ln, rnn in zip(self.lns, self.rnns):
+            h, _ = rnn(ln(x))
+            x = x + h
+        return self.head(self.lnf(x))
+
+    def state_floats(self, L=None):
+        return self.d * self.nl
+
+
+MODELS = {SaryuV3LM.kind: SaryuV3LM, GRULM.kind: GRULM}
+
+
+def build(kind, config):
+    return MODELS[kind](**config)
+
+
+def checkpoint_dict(model, **extra):
+    """What a training checkpoint must hold for load_checkpoint to rebuild the model exactly."""
+    return dict(kind=model.kind, config=model.config, state=model.state_dict(), d=model.d, **extra)
+
+
 def load_checkpoint(path, map_location='cpu'):
-    """Build a SaryuV3LM from a training checkpoint ({'state', 'd', 'arm', ...}).
-    Vocabulary size and the value embedding are read off the saved weights."""
+    """Build a model from a training checkpoint ({'state', 'd', 'arm', ...}).
+
+    Checkpoints that carry 'kind' and 'config' are rebuilt from them exactly. The two released
+    checkpoints predate that, so for them the configuration is read off the saved weights."""
     ck = torch.load(path, map_location=map_location, weights_only=False)
     st = ck['state']
+    if 'config' in ck:
+        model = build(ck.get('kind', SaryuV3LM.kind), ck['config'])
+        model.load_state_dict(st)
+        return model, ck
     model = SaryuV3LM(st['emb.weight'].shape[0], ck['d'], len({k.split('.')[1] for k in st
                                                                if k.startswith('mix.')}),
                       use_vemb='vemb.weight' in st,

@@ -28,7 +28,13 @@ class Run:
         self.name = name
         self.path = os.path.join(root, f'{name}.jsonl')
         self.t0 = time.time()
-        # Truncate: a re-run of the same name replaces it, so the dashboard never mixes two runs.
+        # A re-run of the same name replaces it, so the dashboard never mixes two runs -- but the old
+        # log moves to runs/superseded/ rather than being truncated: run names do not encode steps
+        # or context, so a rerun at a different budget would otherwise destroy recorded evidence.
+        if os.path.exists(self.path):
+            old = os.path.join(root, 'superseded')
+            os.makedirs(old, exist_ok=True)
+            os.replace(self.path, os.path.join(old, f'{name}.{int(os.path.getmtime(self.path))}.jsonl'))
         with open(self.path, 'w', encoding='utf-8') as f:
             f.write(json.dumps({'kind': 'meta', 'run': name, 'started': self.t0,
                                 'config': config or {}}) + '\n')

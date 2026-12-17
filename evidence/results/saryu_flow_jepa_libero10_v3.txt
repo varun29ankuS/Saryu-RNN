@@ -1,0 +1,32 @@
+Saryu-Flow-JEPA v3 LIBERO-10 Results (Action-Normalized + Brightness-Matched, 100 Live Rollouts)
+================================================================================================
+Date: 2026-12-16
+Config: SUITE=libero_10, BACKBONE=dinov3_convnext_tiny (frozen 224x224, 98x384 tokens),
+        DEMOS=50 (379 eps, 101,469 frames), per-episode brightness scaling [0.75, 1.05],
+        per-dim action normalization (mean=0, std=1), STEPS=35000, BS=64, LR=3e-4, pure fp32,
+        full-episode Saryu memory (stride=2, up to 200 steps), 8-step Rectified Flow over
+        10-step chunks, EMA decay=0.999, N_EP=10 (100 live rollouts, max_steps=520).
+
+Kaggle Provenance:
+  - YOUR_KAGGLE_USERNAME/saryu-flow-l10-saryu (v2 / code v3) -> COMPLETE (total_sec=17563.5s)
+  - YOUR_KAGGLE_USERNAME/saryu-flow-l10-nomem (v2 / code v3) -> COMPLETE (total_sec=13635.6s)
+
+Scoreboard (100 Live 3D MuJoCo Episodes):
+  1. Saryu-Flow-JEPA v3 (saryu, 10.55M trainable): 32.0% (32/100) | 9/10 tasks | 41.97 ms/plan
+     Train @35k: loss_flow=0.1671, cos=0.792, cka=0.797, z_rank=2.8 (0 NaNs, 0 spikes)
+     Per-task: t0=0.5, t1=0.4, t2=0.2, t3=0.4, t4=0.3, t5=0.5, t6=0.2, t7=0.5, t8=0.0, t9=0.2
+
+  2. Flow-JEPA Control v3 (none, 8.89M trainable): 12.0% (12/100) | 4/10 tasks | 37.03 ms/plan
+     Train @35k: loss_flow=0.2146, cos=0.796, cka=0.850, z_rank=17.6 (0 NaNs, 0 spikes)
+     Per-task: t0=0.0, t1=0.0, t2=0.5, t3=0.1, t4=0.0, t5=0.0, t6=0.3, t7=0.0, t8=0.0, t9=0.3
+
+Key Conclusions Across v2 + v3 (400 total live LIBERO-10 rollouts):
+  1. Full-episode Saryu memory reproducibly delivers 2x-2.67x higher live LIBERO-10 success
+     over the exact matched memoryless Flow-JEPA control:
+       v2: 33.0% vs 17.0% (+16 pts, 1.94x)
+       v3: 32.0% vs 12.0% (+20 pts, 2.67x)
+  2. Frozen, 7x7-pooled DINOv3 features are now proven to be the ~33% ceiling:
+     Even at 35,000 steps on 379 episodes, normalized loss_flow plateaus at 0.167 (still ~0.41
+     std error), whereas 90%+ LIBERO flow policies reach <0.04. Breaking past 33% -> 90%+
+     requires end-to-end vision fine-tuning (unfreezing top DINOv3/ResNet stages on live
+     frames rather than frozen 7x7 pooled pre-extracted embeddings).

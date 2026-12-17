@@ -1,0 +1,33 @@
+Saryu-Flow-JEPA LIBERO-10 Results (Pure fp32 v2, 100 Live 3D MuJoCo Rollouts)
+=============================================================================
+Date: 2026-12-16
+Config: SUITE=libero_10, BACKBONE=dinov3_convnext_tiny (frozen 224x224, 98x384 tokens),
+        DEMOS=50 (379 eps, 101,469 frames), STEPS=25000, BS=64, LR=3e-4, pure fp32,
+        full-episode Saryu memory (stride=2, up to 200 steps), 8-step Rectified Flow
+        over 10-step chunks, EMA decay=0.999, N_EP=10 (100 live rollouts, max_steps=520).
+
+Kaggle Provenance:
+  - YOUR_KAGGLE_USERNAME/saryu-flow-l10-saryu (v1, pure fp32) -> COMPLETE (total_sec=15518.4s)
+  - YOUR_KAGGLE_USERNAME/saryu-flow-l10-nomem (v1, pure fp32) -> COMPLETE (total_sec=14344.1s)
+  (Note: earlier fp16 runs on YOUR_KAGGLE_USERNAME hit fp16 NaN at step 1000-2000 -> 0/100; fixed by pure fp32.)
+
+Scoreboard (100 Live 3D MuJoCo Episodes):
+  1. Saryu-Flow-JEPA (saryu, 10.55M trainable): 33.0% (33/100) | 10/10 tasks cracked! | 40.82 ms/plan
+     Train @25k: loss_flow=0.0383, cos=0.759, cka=0.959, z_rank=3.9 (0 NaNs, 0 spikes)
+     Per-task: t0=0.1, t1=0.2, t2=0.4, t3=0.4, t4=0.1, t5=0.5, t6=0.6, t7=0.2, t8=0.2, t9=0.6
+
+  2. Flow-JEPA Control (none, 8.89M trainable): 17.0% (17/100) | 5/10 tasks cracked  | 41.35 ms/plan
+     Train @25k: loss_flow=0.0446, cos=0.846, cka=0.890, z_rank=13.4 (0 NaNs, 0 spikes)
+     Per-task: t0=0.0, t1=0.2, t2=0.1, t3=0.8, t4=0.1, t5=0.0, t6=0.0, t7=0.0, t8=0.3, t9=0.2
+
+Key Findings:
+  1. Full-episode Saryu memory NEARLY DOUBLED live LIBERO-10 success rate over the exact
+     matched memoryless Flow-JEPA control: 33.0% vs 17.0% (+16 pts, 1.94x) and cracked
+     ALL 10/10 tasks for the first time (vs 5/10 for memoryless).
+  2. CRITICAL BUG FOUND FOR NEXT PUSH TO 90%+:
+     Actions were NOT normalized before Rectified Flow Matching!
+     In LIBERO, translation actions have std ~0.15-0.25 and rotation actions have std ~0.03-0.08,
+     while gripper is +/-1.0 and flow noise eps ~ N(0, 1). Thus loss_flow=0.0383 (RMS error ~0.196)
+     represents 100%-500% noise on fine arm translations and rotations!
+     Fixing per-dimension action normalization (zero-mean, unit-std matching N(0, 1) flow noise)
+     is the single highest-leverage fix for pushing Saryu-Flow-JEPA toward 80-95%+.

@@ -1,0 +1,21 @@
+LIBERO SIMULATOR vs TRAINING DATA -- robotics/check_libero_frames.py, 2026-10-02 (anushreekaushal/saryu-vla-framecheck v3)
+libero_object task 0 ("pick up the alphabet soup and place it in the basket"), simulator reset seed 1000, against
+lerobot/libero episode 813 (same task), after LeRobot's own eval processing (preprocess_observation + the 180-degree
+LiberoProcessorStep).
+
+  check                          result
+  image orientation              MATCH   correlation as-is 0.771 (agent view), 0.857 (wrist); rot180 -0.32 / 0.21
+  camera assignment              MATCH   image<-image and image2<-image2 are the high pairs
+  render resolution              360x360 by default in lerobot-eval (LiberoEnv observation_height); dataset 256x256;
+                                 rendering at 256 changes nothing that matters (corr 0.763 / 0.850)
+  state at reset                 MATCH   sim [-0.153, -0.006, 0.248, 3.141, ...] vs data [-0.148, 0.001, 0.260, 3.140, ...]
+  frame rate                     MATCH   replaying the dataset's actions moves the arm 0.00771 per step vs 0.00772 per
+                                 frame (ratio 1.001, direction cosine 0.998): one dataset frame = one 20 Hz control
+                                 step, despite the 10 fps label. Task-memory history spacing is therefore correct.
+  brightness / contrast          MISMATCH  same scene, the simulator renders darker and with more contrast:
+                                 channel means sim [0.436, 0.400, 0.366] vs data [0.558, 0.536, 0.506] (about -21%).
+
+READ: the pipeline is wired correctly; the one train/test gap is photometric. LeRobot's dataset image transforms
+(brightness/contrast 0.8-1.2, saturation, hue, sharpness) span it, so fine-tuning from now on enables them
+(TRAIN_ARGS=--dataset.image_transforms.enable=true). Whether this gap explains part of the teacher's 61% vs the
+paper's 87% is untested: one scene measured.

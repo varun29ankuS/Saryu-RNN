@@ -1,0 +1,93 @@
+THE CORRECTED MEMORY COSTS NOTHING PER TOKEN. THE 2x PENALTY IS GONE; THE 2x STEP COST IS NOT.
+================================================================================
+P5 (registered in evidence/efficiency.py before this ran): saryu-mem -- the memory with output
+gate and A_log decay at floor -3, gate lower bound off -- is no worse than saryu-plain.
+
+HOLDS, both seeds.
+                 best bpc          tokens to bpc<=3.0   <=2.5     <=2.2
+  saryu-mem      2.173, 2.172      204,800              819,200   2,662,400 / 3,072,000
+  saryu-plain    2.189, 2.176      204,800              819,200   2,867,200 / 3,072,000
+  saryu (old)    2.201 (1 seed)    409,600              1,024,000 --
+
+Both memory seeds sit below plain's BETTER seed, but the gap (0.010 on the means) is inside
+plain's own seed spread (0.013): a tie, as predicted, not a win. What changed is the old arm: the
+memory wired without its output gate and A_log decay, bundled with the gate lower bound, was a
+penalty; wired as Qwen3-Next and Kimi Linear wire it, it is not. At ctx 128 there is little to
+recall, so a gain was not expected here and this says nothing about ctx 512.
+
+WHAT IT STILL COSTS, and this is the decision. Per step the memory is 2.1x on CPU at ctx 128
+(1.45 vs 0.69 s) and, at the launch shape on a T4 (results/gpu_speed.txt), ~193M tokens per
+9-hour session against ~421M without it -- it needs ACCUM=2 to fit at all. Equal quality per
+token at half the tokens per session is sample efficiency without cheap intelligence, unless the
+memory earns its cost at ctx 512, which is untested.
+
+2 seeds x 1500 steps, ctx 128, batch 16, 4 layers, 5M params, enwik8; logs in
+runs/eff-saryu-mem-s{0,1}.jsonl. saryu-plain from the earlier run (same settings; its code path
+is unchanged since).
+================================================================================
+
+EFFICIENCY  enwik8: 99,621,832 chars, vocab 481 (6s to encode)
+target 5,000,000 params, ctx 128, batch 16, 4 layers, 1500 steps = 3,072,000 tokens
+
+arm                d       params  parameter match
+----------------------------------------------------
+saryu-mem        272    5,080,881   1.02x target
+
+    saryu-mem         2,048 tok  bpc 7.786  (0m)
+    saryu-mem       204,800 tok  bpc 2.954  (3m)
+    saryu-mem       409,600 tok  bpc 2.699  (5m)
+    saryu-mem       614,400 tok  bpc 2.569  (8m)
+    saryu-mem       819,200 tok  bpc 2.470  (10m)
+    saryu-mem     1,024,000 tok  bpc 2.414  (13m)
+    saryu-mem     1,228,800 tok  bpc 2.359  (15m)
+    saryu-mem     1,433,600 tok  bpc 2.322  (18m)
+    saryu-mem     1,638,400 tok  bpc 2.296  (21m)
+    saryu-mem     1,843,200 tok  bpc 2.284  (23m)
+    saryu-mem     2,048,000 tok  bpc 2.237  (26m)
+    saryu-mem     2,252,800 tok  bpc 2.227  (28m)
+    saryu-mem     2,457,600 tok  bpc 2.222  (30m)
+    saryu-mem     2,662,400 tok  bpc 2.195  (32m)
+    saryu-mem     2,867,200 tok  bpc 2.197  (35m)
+    saryu-mem     3,072,000 tok  bpc 2.173  (37m)
+    saryu-mem         2,048 tok  bpc 7.703  (0m)
+    saryu-mem       204,800 tok  bpc 2.906  (2m)
+    saryu-mem       409,600 tok  bpc 2.661  (5m)
+    saryu-mem       614,400 tok  bpc 2.545  (7m)
+    saryu-mem       819,200 tok  bpc 2.450  (9m)
+    saryu-mem     1,024,000 tok  bpc 2.403  (11m)
+    saryu-mem     1,228,800 tok  bpc 2.373  (13m)
+    saryu-mem     1,433,600 tok  bpc 2.341  (15m)
+    saryu-mem     1,638,400 tok  bpc 2.307  (17m)
+    saryu-mem     1,843,200 tok  bpc 2.278  (19m)
+    saryu-mem     2,048,000 tok  bpc 2.248  (21m)
+    saryu-mem     2,252,800 tok  bpc 2.252  (23m)
+    saryu-mem     2,457,600 tok  bpc 2.219  (25m)
+    saryu-mem     2,662,400 tok  bpc 2.217  (27m)
+    saryu-mem     2,867,200 tok  bpc 2.216  (29m)
+    saryu-mem     3,072,000 tok  bpc 2.172  (31m)
+
+4093s total
+
+TOKENS TO REACH EACH bpc THRESHOLD  (lower is better)
+arm                params         <=3.0         <=2.5         <=2.2         <=2.0    best
+----------------------------------------------------------------------------------------
+saryu-mem       5,080,881       204,800       819,200     2,662,400            --   2.173
+saryu-mem       5,080,881       204,800       819,200     3,072,000            --   2.172
+  "--" means the arm never reached that bpc within the budget. It is NOT a score.
+
+HOURS TO REACH EACH bpc THRESHOLD  (lower is better)
+arm                params         <=3.0         <=2.5         <=2.2         <=2.0    best
+----------------------------------------------------------------------------------------
+saryu-mem       5,080,881          0.04          0.17          0.54            --   2.173
+saryu-mem       5,080,881          0.04          0.15          0.52            --   2.172
+  "--" means the arm never reached that bpc within the budget. It is NOT a score.
+
+  The two tables are the two halves of the goal. Saryu winning the first and losing
+  the second means it learns from less data but does not make intelligence cheaper,
+  which is a materially different result from winning outright -- say so if it happens.
+
+READ, against the registered predictions
+  bpc <= 3.0: reached by 1 arm(s) -- VOID, says nothing.
+  bpc <= 2.5: reached by 1 arm(s) -- VOID, says nothing.
+  bpc <= 2.2: reached by 1 arm(s) -- VOID, says nothing.
+  bpc <= 2.0: reached by 0 arm(s) -- VOID, says nothing.

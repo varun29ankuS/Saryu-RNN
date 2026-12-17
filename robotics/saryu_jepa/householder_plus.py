@@ -1,0 +1,744 @@
+"""Upgraded Householder Episode Memories: Complex-Phase Unitary & Gated Matrix-State.
+
+Two mathematically clean ways to pack far more information into Saryu's Householder
+recurrence while preserving O(1) single-step robot inference and fp32 numerical stability:
+
+1. `ComplexPhaseHouseholderMemory` (Unitary Phase-Encoded Householder):
+   Applies U_t = I - (1 - exp(i * theta_t)) * v_t v_t^* to complex pairs (Re, Im) per head.
+   Unlike a real reflection (1 bit: +1 or -1), a complex reflection rotates along v_t by
+   any continuous phase angle theta_t in [0, 2*pi), preserving exact unit norm ||U_t s|| = ||s||.
+   Supports rank-k (default k=2) stacked complex mirrors per step for full multi-plane rotations!
+
+2. `HouseholderMatrixMemory` (Gated Householder DeltaNet with Norm-Before-Gate):
+   Applies the generalized Householder reflection (I - beta_t k_t k_t^T) to a 2D associative
+   matrix state S_t in R^{H x d_h x d_h} (d_h x more storage capacity than a vector state!),
+   with bounded A_log decay and Qwen3-style norm-before-gate readout (`RMSNorm(S q) * silu(g)`).
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Optional
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class _RMSNorm(nn.Module):
+    def __init__(self, dim: int, eps: float = 1e-6) -> None:
+        super().__init__()
+        self.eps = eps
+        self.weight = nn.Parameter(torch.ones(dim))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        norm = torch.rsqrt(x.float().pow(2).mean(dim=-1, keepdim=True) + self.eps)
+        return (x.float() * norm) * self.weight
+
+
+class ComplexPhaseHouseholderLayer(nn.Module):
+    """Single pre-norm residual layer using rank-k Complex-Phase Householder reflections.
+
+    State s_t is stored as (s_re, s_im), each [B, H, dh_c] where 2 * H * dh_c = mem_dim.
+    Each step applies k sequential complex Householder unitaries:
+        U_j(s) = s - (1 - e^{i theta_j}) * <v_j, s> * v_j
+    followed by gated input injection and norm-before-gate output readout.
+    """
+
+    def __init__(
+        self,
+        mem_dim: int = 256,
+        n_heads: int = 8,
+        rank_k: int = 2,
+    ) -> None:
+        super().__init__()
+        assert mem_dim % (2 * n_heads) == 0, "mem_dim must be divisible by 2 * n_heads"
+        self.mem_dim = mem_dim
+        self.n_heads = n_heads
+        self.dh_c = mem_dim // (2 * n_heads)  # complex dim per head
+        self.rank_k = rank_k
+
+        self.norm = _RMSNorm(mem_dim)
+        # Project input to: k complex unit mirrors (re, im), k phase angles, decay, write, gate
+        self.proj_v = nn.Linear(mem_dim, rank_k * mem_dim)
+        self.proj_theta = nn.Linear(mem_dim, rank_k * n_heads)
+        self.proj_decay = nn.Linear(mem_dim, n_heads)
+        self.proj_write = nn.Linear(mem_dim, mem_dim)
+        self.proj_gate = nn.Linear(mem_dim, mem_dim)
+        self.out_norm = _RMSNorm(mem_dim)
+        self.out_proj = nn.Linear(mem_dim, mem_dim)
+
+        # Initialize decay close to 0.95 (slow gentle forgetting)
+        nn.init.constant_(self.proj_decay.bias, 3.0)
+
+    def init_state(self, batch_size: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        z = torch.zeros(batch_size, self.n_heads, self.dh_c, device=device, dtype=torch.float32)
+        return (z, z.clone())
+
+    def _apply_mirrors(
+        self,
+        s_re: torch.Tensor,  # [B, H, dh_c]
+        s_im: torch.Tensor,  # [B, H, dh_c]
+        v_re: torch.Tensor,  # [B, K, H, dh_c]
+        v_im: torch.Tensor,  # [B, K, H, dh_c]
+        theta: torch.Tensor, # [B, K, H]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        for j in range(self.rank_k):
+            vr = v_re[:, j]
+            vi = v_im[:, j]
+            # Normalize complex vector ||v||^2 = sum(vr^2 + vi^2) = 1
+            inv_n = torch.rsqrt((vr * vr + vi * vi).sum(dim=-1, keepdim=True).clamp_min(1e-8))
+            vr = vr * inv_n
+            vi = vi * inv_n
+
+            # Hermitian inner product <v, s> = sum(conj(v) * s)
+            # (vr - i vi)(sr + i si) = (vr*sr + vi*si) + i (vr*si - vi*sr)
+            ip_re = (vr * s_re + vi * s_im).sum(dim=-1, keepdim=True)
+            ip_im = (vr * s_im - vi * s_re).sum(dim=-1, keepdim=True)
+
+            # Coefficient c = 1 - exp(i * theta) = (1 - cos(theta)) - i * sin(theta)
+            th = theta[:, j].unsqueeze(-1)
+            c_re = 1.0 - torch.cos(th)
+            c_im = -torch.sin(th)
+
+            # coeff = c * <v, s>
+            k_re = c_re * ip_re - c_im * ip_im
+            k_im = c_re * ip_im + c_im * ip_re
+
+            # s <- s - coeff * v
+            s_re = s_re - (k_re * vr - k_im * vi)
+            s_im = s_im - (k_re * vi + k_im * vr)
+        return s_re, s_im
+
+    def step(
+        self,
+        x_t: torch.Tensor,  # [B, D]
+        state: tuple[torch.Tensor, torch.Tensor],
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        B = x_t.shape[0]
+        h = self.norm(x_t.float())
+        v_raw = self.proj_v(h).view(B, self.rank_k, self.n_heads, 2, self.dh_c)
+        v_re, v_im = v_raw[..., 0, :], v_raw[..., 1, :]
+        theta = self.proj_theta(h).view(B, self.rank_k, self.n_heads)
+        decay = torch.sigmoid(self.proj_decay(h)).unsqueeze(-1)  # [B, H, 1]
+        w_raw = self.proj_write(h).view(B, self.n_heads, 2, self.dh_c)
+        w_re, w_im = w_raw[..., 0, :], w_raw[..., 1, :]
+        gate = F.silu(self.proj_gate(h))
+
+        s_re, s_im = state
+        s_re, s_im = self._apply_mirrors(s_re, s_im, v_re, v_im, theta)
+        s_re = decay * s_re + (1.0 - decay) * w_re
+        s_im = decay * s_im + (1.0 - decay) * w_im
+
+        flat = torch.stack([s_re, s_im], dim=-2).reshape(B, self.mem_dim)
+        # Norm-before-gate (CLAIMS.md #39!)
+        out = self.out_proj(self.out_norm(flat) * gate)
+        return x_t.float() + out, (s_re, s_im)
+
+    def forward(
+        self,
+        x_seq: torch.Tensor,                  # [B, T, D]
+        keep: Optional[torch.Tensor] = None,  # [B, T] bool
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            B, T, _ = x_seq.shape
+            h = self.norm(x_seq.float())
+            v_all = self.proj_v(h).view(B, T, self.rank_k, self.n_heads, 2, self.dh_c)
+            th_all = self.proj_theta(h).view(B, T, self.rank_k, self.n_heads)
+            dec_all = torch.sigmoid(self.proj_decay(h)).unsqueeze(-1)
+            w_all = self.proj_write(h).view(B, T, self.n_heads, 2, self.dh_c)
+            g_all = F.silu(self.proj_gate(h))
+
+            s_re, s_im = self.init_state(B, x_seq.device)
+            outs = []
+            for t in range(T):
+                v_re, v_im = v_all[:, t, ..., 0, :], v_all[:, t, ..., 1, :]
+                ns_re, ns_im = self._apply_mirrors(s_re, s_im, v_re, v_im, th_all[:, t])
+                dec = dec_all[:, t]
+                ns_re = dec * ns_re + (1.0 - dec) * w_all[:, t, :, 0, :]
+                ns_im = dec * ns_im + (1.0 - dec) * w_all[:, t, :, 1, :]
+                if keep is not None:
+                    m = keep[:, t].view(B, 1, 1).float()
+                    s_re = m * ns_re + (1.0 - m) * s_re
+                    s_im = m * ns_im + (1.0 - m) * s_im
+                else:
+                    s_re, s_im = ns_re, ns_im
+                outs.append(torch.stack([s_re, s_im], dim=-2).reshape(B, self.mem_dim))
+
+            stacked = torch.stack(outs, dim=1)  # [B, T, D]
+            return x_seq.float() + self.out_proj(self.out_norm(stacked) * g_all)
+
+
+class ComplexPhaseHouseholderMemory(nn.Module):
+    """Multi-layer Complex-Phase Householder episode memory (drop-in for SaryuEpisodeMemory)."""
+
+    def __init__(
+        self,
+        latent_dim: int = 256,
+        action_dim: int = 7,
+        mem_dim: int = 256,
+        n_layers: int = 2,
+        n_heads: int = 8,
+        rank_k: int = 2,
+    ) -> None:
+        super().__init__()
+        self.mem_dim = mem_dim
+        self.in_proj = nn.Sequential(
+            nn.Linear(latent_dim + action_dim, mem_dim),
+            _RMSNorm(mem_dim),
+        )
+        self.layers = nn.ModuleList([
+            ComplexPhaseHouseholderLayer(mem_dim=mem_dim, n_heads=n_heads, rank_k=rank_k)
+            for _ in range(n_layers)
+        ])
+
+    def init_state(self, batch_size: int, device: torch.device) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        return [layer.init_state(batch_size, device) for layer in self.layers]
+
+    def step(
+        self,
+        z_t: torch.Tensor,
+        a_prev: torch.Tensor,
+        state: list[tuple[torch.Tensor, torch.Tensor]],
+    ) -> tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]]]:
+        x = self.in_proj(torch.cat([z_t.float(), a_prev.float()], dim=-1))
+        new_states = []
+        for layer, st in zip(self.layers, state):
+            x, nst = layer.step(x, st)
+            new_states.append(nst)
+        return x, new_states
+
+    def forward(
+        self,
+        z_seq: torch.Tensor,
+        a_prev_seq: torch.Tensor,
+        keep: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            x = self.in_proj(torch.cat([z_seq.float(), a_prev_seq.float()], dim=-1))
+            for layer in self.layers:
+                x = layer(x, keep=keep)
+            return x
+
+
+class HouseholderMatrixLayer(nn.Module):
+    """Gated Householder Matrix-State DeltaNet layer (CLAIMS.md #26, #38, #39 verified rules).
+
+    State S_t in R^{B x H x dh x dh} (dh times more memory slots than a vector!):
+        S_t = alpha_t * (I - beta_t k_t k_t^T) S_{t-1} + beta_t k_t v_t^T
+        y_t = RMSNorm(S_t^T q_t) * silu(g_t)   <-- strict norm-before-gate!
+    with beta_t in (0, 2) (generalized Householder reflection!) and bounded A_log decay.
+    """
+
+    def __init__(self, mem_dim: int = 256, n_heads: int = 8) -> None:
+        super().__init__()
+        assert mem_dim % n_heads == 0
+        self.mem_dim = mem_dim
+        self.n_heads = n_heads
+        self.dh = mem_dim // n_heads
+
+        self.norm = _RMSNorm(mem_dim)
+        self.proj_q = nn.Linear(mem_dim, mem_dim)
+        self.proj_k = nn.Linear(mem_dim, mem_dim)
+        self.proj_v = nn.Linear(mem_dim, mem_dim)
+        self.proj_beta = nn.Linear(mem_dim, n_heads)
+        self.proj_decay = nn.Linear(mem_dim, n_heads)
+        self.proj_gate = nn.Linear(mem_dim, mem_dim)
+
+        # Per-head RMSNorm BEFORE output gate (CLAIMS.md #39: 0.334 vs 1.035!)
+        self.head_norm = _RMSNorm(self.dh)
+        self.out_proj = nn.Linear(mem_dim, mem_dim)
+        nn.init.constant_(self.proj_decay.bias, 2.5)  # alpha ~ 0.92 initially
+
+    def init_state(self, batch_size: int, device: torch.device) -> torch.Tensor:
+        return torch.zeros(batch_size, self.n_heads, self.dh, self.dh, device=device, dtype=torch.float32)
+
+    def _step_core(
+        self,
+        S: torch.Tensor,     # [B, H, dh, dh]
+        q: torch.Tensor,     # [B, H, dh]
+        k: torch.Tensor,     # [B, H, dh]
+        v: torch.Tensor,     # [B, H, dh]
+        beta: torch.Tensor,  # [B, H, 1] in (0, 2)
+        alpha: torch.Tensor, # [B, H, 1, 1] in (0, 1)
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        # Generalized Householder step: S_new = alpha * S - beta * k (k^T (alpha * S) - v^T)
+        S_dec = alpha * S
+        # k^T S_dec -> [B, H, dh]
+        kS = torch.einsum("bhd,bhde->bhe", k, S_dec)
+        # Delta update: outer(beta * k, v - kS)
+        delta = v - kS
+        S_new = S_dec + torch.einsum("bhd,bhe->bhde", beta * k, delta)
+        # Readout: q^T S_new -> [B, H, dh]
+        y = torch.einsum("bhd,bhde->bhe", q, S_new)
+        return y, S_new
+
+    def step(self, x_t: torch.Tensor, state: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        B = x_t.shape[0]
+        h = self.norm(x_t.float())
+        q = F.normalize(F.silu(self.proj_q(h)).view(B, self.n_heads, self.dh), dim=-1, eps=1e-6)
+        k = F.normalize(F.silu(self.proj_k(h)).view(B, self.n_heads, self.dh), dim=-1, eps=1e-6)
+        v = F.silu(self.proj_v(h)).view(B, self.n_heads, self.dh)
+        beta = 2.0 * torch.sigmoid(self.proj_beta(h)).unsqueeze(-1)              # (0, 2)
+        alpha = torch.sigmoid(self.proj_decay(h)).view(B, self.n_heads, 1, 1)    # (0, 1)
+        g = F.silu(self.proj_gate(h)).view(B, self.n_heads, self.dh)
+
+        y, new_state = self._step_core(state, q, k, v, beta, alpha)
+        out = self.out_proj((self.head_norm(y) * g).reshape(B, self.mem_dim))
+        return x_t.float() + out, new_state
+
+    def forward(
+        self,
+        x_seq: torch.Tensor,
+        keep: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            B, T, _ = x_seq.shape
+            h = self.norm(x_seq.float())
+            q_all = F.normalize(F.silu(self.proj_q(h)).view(B, T, self.n_heads, self.dh), dim=-1, eps=1e-6)
+            k_all = F.normalize(F.silu(self.proj_k(h)).view(B, T, self.n_heads, self.dh), dim=-1, eps=1e-6)
+            v_all = F.silu(self.proj_v(h)).view(B, T, self.n_heads, self.dh)
+            b_all = 2.0 * torch.sigmoid(self.proj_beta(h)).unsqueeze(-1)
+            a_all = torch.sigmoid(self.proj_decay(h)).view(B, T, self.n_heads, 1, 1)
+            g_all = F.silu(self.proj_gate(h)).view(B, T, self.n_heads, self.dh)
+
+            S = self.init_state(B, x_seq.device)
+            ys = []
+            for t in range(T):
+                y_t, S_new = self._step_core(S, q_all[:, t], k_all[:, t], v_all[:, t], b_all[:, t], a_all[:, t])
+                if keep is not None:
+                    m = keep[:, t].view(B, 1, 1, 1).float()
+                    S = m * S_new + (1.0 - m) * S
+                else:
+                    S = S_new
+                ys.append(y_t)
+            y_seq = torch.stack(ys, dim=1)  # [B, T, H, dh]
+            gated = (self.head_norm(y_seq) * g_all).reshape(B, T, self.mem_dim)
+            return x_seq.float() + self.out_proj(gated)
+
+
+class HouseholderMatrixMemory(nn.Module):
+    """Multi-layer Gated Householder Matrix-State episode memory (drop-in for SaryuEpisodeMemory)."""
+
+    def __init__(
+        self,
+        latent_dim: int = 256,
+        action_dim: int = 7,
+        mem_dim: int = 256,
+        n_layers: int = 2,
+        n_heads: int = 8,
+    ) -> None:
+        super().__init__()
+        self.mem_dim = mem_dim
+        self.in_proj = nn.Sequential(
+            nn.Linear(latent_dim + action_dim, mem_dim),
+            _RMSNorm(mem_dim),
+        )
+        self.layers = nn.ModuleList([
+            HouseholderMatrixLayer(mem_dim=mem_dim, n_heads=n_heads)
+            for _ in range(n_layers)
+        ])
+
+    def init_state(self, batch_size: int, device: torch.device) -> list[torch.Tensor]:
+        return [layer.init_state(batch_size, device) for layer in self.layers]
+
+    def step(
+        self,
+        z_t: torch.Tensor,
+        a_prev: torch.Tensor,
+        state: list[torch.Tensor],
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        x = self.in_proj(torch.cat([z_t.float(), a_prev.float()], dim=-1))
+        new_states = []
+        for layer, st in zip(self.layers, state):
+            x, nst = layer.step(x, st)
+            new_states.append(nst)
+        return x, new_states
+
+    def forward(
+        self,
+        z_seq: torch.Tensor,
+        a_prev_seq: torch.Tensor,
+        keep: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            x = self.in_proj(torch.cat([z_seq.float(), a_prev_seq.float()], dim=-1))
+            for layer in self.layers:
+                x = layer(x, keep=keep)
+            return x
+
+
+class ComplexHouseholderMatrixLayer(nn.Module):
+    """Unitary Complex-Phase 2D Matrix-State Householder layer (Complex + Matrix combined!).
+
+    State S_t = (S_re, S_im) in C^{B x H x dh_c x dh_c} (2D complex associative table):
+        U_t = I - c_t * k_t k_t^*,  where c_t = 1 - exp(i * theta_t)  (100% unitary for ALL theta_t!)
+        S_t = alpha_t * U_t S_{t-1} + c_t * k_t v_t^*
+        y_t = RMSNorm(S_t^* q_t) * silu(g_t)   <-- strict norm-before-gate!
+    Special cases:
+      - theta_t = pi   => c_t = 2     (exact real Householder reflection)
+      - theta_t = pi/2 => c_t = 1 - i (90-degree phase-rotated unitary write)
+      - theta_t = 0    => c_t = 0     (exact identity / preserve)
+    """
+
+    def __init__(self, mem_dim: int = 256, n_heads: int = 8) -> None:
+        super().__init__()
+        assert mem_dim % (2 * n_heads) == 0, "mem_dim must be divisible by 2 * n_heads"
+        self.mem_dim = mem_dim
+        self.n_heads = n_heads
+        self.dh_c = mem_dim // (2 * n_heads)
+
+        self.norm = _RMSNorm(mem_dim)
+        self.proj_q = nn.Linear(mem_dim, mem_dim)
+        self.proj_k = nn.Linear(mem_dim, mem_dim)
+        self.proj_v = nn.Linear(mem_dim, mem_dim)
+        self.proj_theta = nn.Linear(mem_dim, n_heads)
+        self.proj_decay = nn.Linear(mem_dim, n_heads)
+        self.proj_gate = nn.Linear(mem_dim, mem_dim)
+
+        self.head_norm = _RMSNorm(2 * self.dh_c)
+        self.out_proj = nn.Linear(mem_dim, mem_dim)
+        nn.init.constant_(self.proj_decay.bias, 2.5)
+        nn.init.constant_(self.proj_theta.bias, 1.5)  # start near pi/2 unitary write
+
+    def init_state(self, batch_size: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        z = torch.zeros(batch_size, self.n_heads, self.dh_c, self.dh_c, device=device, dtype=torch.float32)
+        return (z, z.clone())
+
+    @staticmethod
+    def _cnorm(re: torch.Tensor, im: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        inv = torch.rsqrt((re * re + im * im).sum(dim=-1, keepdim=True).clamp_min(1e-8))
+        return re * inv, im * inv
+
+    def _step_core(
+        self,
+        S_re: torch.Tensor,  # [B, H, dc, dc]
+        S_im: torch.Tensor,
+        q_re: torch.Tensor,  # [B, H, dc]
+        q_im: torch.Tensor,
+        k_re: torch.Tensor,  # [B, H, dc] (unit norm)
+        k_im: torch.Tensor,
+        v_re: torch.Tensor,  # [B, H, dc]
+        v_im: torch.Tensor,
+        theta: torch.Tensor, # [B, H]
+        alpha: torch.Tensor, # [B, H, 1, 1]
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        # Decay previous complex table
+        Sr = alpha * S_re
+        Si = alpha * S_im
+
+        # k^* S = (k_re - i k_im)^T (Sr + i Si) -> [B, H, dc]
+        kS_re = torch.einsum("bhd,bhde->bhe", k_re, Sr) + torch.einsum("bhd,bhde->bhe", k_im, Si)
+        kS_im = torch.einsum("bhd,bhde->bhe", k_re, Si) - torch.einsum("bhd,bhde->bhe", k_im, Sr)
+
+        # Delta = v^* - k^* S  (we store k v^* so reading with q gives <q, k> v^*)
+        # Using v_re, -v_im for v^*:
+        d_re = v_re - kS_re
+        d_im = -v_im - kS_im
+
+        # Unitary phase factor c = 1 - exp(i * theta) = (1 - cos) - i sin
+        c_re = (1.0 - torch.cos(theta)).unsqueeze(-1)  # [B, H, 1]
+        c_im = (-torch.sin(theta)).unsqueeze(-1)
+
+        # ck = c * k -> [B, H, dc]
+        ck_re = c_re * k_re - c_im * k_im
+        ck_im = c_re * k_im + c_im * k_re
+
+        # Outer product (ck) (d): (ck_re + i ck_im)(d_re + i d_im)
+        Sr_new = Sr + torch.einsum("bhd,bhe->bhde", ck_re, d_re) - torch.einsum("bhd,bhe->bhde", ck_im, d_im)
+        Si_new = Si + torch.einsum("bhd,bhe->bhde", ck_re, d_im) + torch.einsum("bhd,bhe->bhde", ck_im, d_re)
+
+        # Readout: q^* S_new = (q_re - i q_im)^T (Sr_new + i Si_new)
+        y_re = torch.einsum("bhd,bhde->bhe", q_re, Sr_new) + torch.einsum("bhd,bhde->bhe", q_im, Si_new)
+        y_im = torch.einsum("bhd,bhde->bhe", q_re, Si_new) - torch.einsum("bhd,bhde->bhe", q_im, Sr_new)
+        return y_re, y_im, Sr_new, Si_new
+
+    def step(
+        self,
+        x_t: torch.Tensor,
+        state: tuple[torch.Tensor, torch.Tensor],
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        B = x_t.shape[0]
+        h = self.norm(x_t.float())
+        q = F.silu(self.proj_q(h)).view(B, self.n_heads, 2, self.dh_c)
+        k = F.silu(self.proj_k(h)).view(B, self.n_heads, 2, self.dh_c)
+        v = F.silu(self.proj_v(h)).view(B, self.n_heads, 2, self.dh_c)
+        q_re, q_im = self._cnorm(q[..., 0, :], q[..., 1, :])
+        k_re, k_im = self._cnorm(k[..., 0, :], k[..., 1, :])
+        v_re, v_im = v[..., 0, :], v[..., 1, :]
+        theta = self.proj_theta(h)
+        alpha = torch.sigmoid(self.proj_decay(h)).view(B, self.n_heads, 1, 1)
+        g = F.silu(self.proj_gate(h)).view(B, self.n_heads, 2 * self.dh_c)
+
+        y_re, y_im, Sr_new, Si_new = self._step_core(
+            state[0], state[1], q_re, q_im, k_re, k_im, v_re, v_im, theta, alpha
+        )
+        y_cat = torch.cat([y_re, y_im], dim=-1)
+        out = self.out_proj((self.head_norm(y_cat) * g).reshape(B, self.mem_dim))
+        return x_t.float() + out, (Sr_new, Si_new)
+
+    def forward(
+        self,
+        x_seq: torch.Tensor,
+        keep: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            B, T, _ = x_seq.shape
+            h = self.norm(x_seq.float())
+            q = F.silu(self.proj_q(h)).view(B, T, self.n_heads, 2, self.dh_c)
+            k = F.silu(self.proj_k(h)).view(B, T, self.n_heads, 2, self.dh_c)
+            v = F.silu(self.proj_v(h)).view(B, T, self.n_heads, 2, self.dh_c)
+            q_re, q_im = self._cnorm(q[..., 0, :], q[..., 1, :])
+            k_re, k_im = self._cnorm(k[..., 0, :], k[..., 1, :])
+            v_re, v_im = v[..., 0, :], v[..., 1, :]
+            th_all = self.proj_theta(h)
+            a_all = torch.sigmoid(self.proj_decay(h)).view(B, T, self.n_heads, 1, 1)
+            g_all = F.silu(self.proj_gate(h)).view(B, T, self.n_heads, 2 * self.dh_c)
+
+            Sr, Si = self.init_state(B, x_seq.device)
+            ys = []
+            for t in range(T):
+                yr, yi, Sr_n, Si_n = self._step_core(
+                    Sr, Si, q_re[:, t], q_im[:, t], k_re[:, t], k_im[:, t],
+                    v_re[:, t], v_im[:, t], th_all[:, t], a_all[:, t],
+                )
+                if keep is not None:
+                    m = keep[:, t].view(B, 1, 1, 1).float()
+                    Sr = m * Sr_n + (1.0 - m) * Sr
+                    Si = m * Si_n + (1.0 - m) * Si
+                else:
+                    Sr, Si = Sr_n, Si_n
+                ys.append(torch.cat([yr, yi], dim=-1))
+            y_seq = torch.stack(ys, dim=1)  # [B, T, H, 2*dh_c]
+            gated = (self.head_norm(y_seq) * g_all).reshape(B, T, self.mem_dim)
+            return x_seq.float() + self.out_proj(gated)
+
+
+class ComplexHouseholderMatrixMemory(nn.Module):
+    """Multi-layer Unitary Complex-Phase 2D Matrix-State Householder episode memory."""
+
+    def __init__(
+        self,
+        latent_dim: int = 256,
+        action_dim: int = 7,
+        mem_dim: int = 256,
+        n_layers: int = 2,
+        n_heads: int = 8,
+    ) -> None:
+        super().__init__()
+        self.mem_dim = mem_dim
+        self.in_proj = nn.Sequential(
+            nn.Linear(latent_dim + action_dim, mem_dim),
+            _RMSNorm(mem_dim),
+        )
+        self.layers = nn.ModuleList([
+            ComplexHouseholderMatrixLayer(mem_dim=mem_dim, n_heads=n_heads)
+            for _ in range(n_layers)
+        ])
+
+    def init_state(self, batch_size: int, device: torch.device) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        return [layer.init_state(batch_size, device) for layer in self.layers]
+
+    def step(
+        self,
+        z_t: torch.Tensor,
+        a_prev: torch.Tensor,
+        state: list[tuple[torch.Tensor, torch.Tensor]],
+    ) -> tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]]]:
+        x = self.in_proj(torch.cat([z_t.float(), a_prev.float()], dim=-1))
+        new_states = []
+        for layer, st in zip(self.layers, state):
+            x, nst = layer.step(x, st)
+            new_states.append(nst)
+        return x, new_states
+
+    def forward(
+        self,
+        z_seq: torch.Tensor,
+        a_prev_seq: torch.Tensor,
+        keep: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            x = self.in_proj(torch.cat([z_seq.float(), a_prev_seq.float()], dim=-1))
+            for layer in self.layers:
+                x = layer(x, keep=keep)
+            return x
+
+
+class RotaryHouseholderMatrixLayer(nn.Module):
+    """Best-of-Both-Worlds: FULL d_h x d_h Matrix Householder + Continuous 2D Complex Phase Rotation R(theta_t).
+
+    Keeps 100% of the real d_h x d_h associative table capacity (no 2x state shrink!) while
+    applying an exact orthogonal 2D complex phase rotation R(theta_t) to every (2j, 2j+1) pair
+    of the matrix state at every step:
+        S_rot = R(theta_t) S_{t-1}                           (continuous phase clock, exact norm=1)
+        S_t   = alpha_t (I - beta_t k_t k_t^T) S_rot + beta_t k_t v_t^T
+        y_t   = RMSNorm(S_t^T q_t) * silu(g_t)               (strict norm-before-gate)
+    """
+
+    def __init__(self, mem_dim: int = 256, n_heads: int = 8) -> None:
+        super().__init__()
+        assert mem_dim % (2 * n_heads) == 0
+        self.mem_dim = mem_dim
+        self.n_heads = n_heads
+        self.dh = mem_dim // n_heads
+        self.half = self.dh // 2
+
+        self.norm = _RMSNorm(mem_dim)
+        self.proj_q = nn.Linear(mem_dim, mem_dim)
+        self.proj_k = nn.Linear(mem_dim, mem_dim)
+        self.proj_v = nn.Linear(mem_dim, mem_dim)
+        self.proj_beta = nn.Linear(mem_dim, n_heads)
+        self.proj_decay = nn.Linear(mem_dim, n_heads)
+        self.proj_theta = nn.Linear(mem_dim, n_heads * self.half)  # per-pair phase angles!
+        self.proj_gate = nn.Linear(mem_dim, mem_dim)
+
+        self.head_norm = _RMSNorm(self.dh)
+        self.out_proj = nn.Linear(mem_dim, mem_dim)
+        nn.init.constant_(self.proj_decay.bias, 2.5)
+        nn.init.zeros_(self.proj_theta.weight)
+        nn.init.zeros_(self.proj_theta.bias)
+
+    def init_state(self, batch_size: int, device: torch.device) -> torch.Tensor:
+        return torch.zeros(batch_size, self.n_heads, self.dh, self.dh, device=device, dtype=torch.float32)
+
+    @staticmethod
+    def _rotate_rows(S: torch.Tensor, cos_t: torch.Tensor, sin_t: torch.Tensor) -> torch.Tensor:
+        """Apply exact 2D complex rotation R(theta) to pairs of rows of S: [B, H, dh, dh]."""
+        s_even = S[:, :, 0::2, :]  # [B, H, half, dh]
+        s_odd = S[:, :, 1::2, :]
+        c = cos_t.unsqueeze(-1)    # [B, H, half, 1]
+        s = sin_t.unsqueeze(-1)
+        out = torch.empty_like(S)
+        out[:, :, 0::2, :] = c * s_even - s * s_odd
+        out[:, :, 1::2, :] = s * s_even + c * s_odd
+        return out
+
+    def _step_core(
+        self,
+        S: torch.Tensor,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        beta: torch.Tensor,
+        alpha: torch.Tensor,
+        cos_t: torch.Tensor,
+        sin_t: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        S_rot = alpha * self._rotate_rows(S, cos_t, sin_t)
+        kS = torch.einsum("bhd,bhde->bhe", k, S_rot)
+        S_new = S_rot + torch.einsum("bhd,bhe->bhde", beta * k, v - kS)
+        y = torch.einsum("bhd,bhde->bhe", q, S_new)
+        return y, S_new
+
+    def step(self, x_t: torch.Tensor, state: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        B = x_t.shape[0]
+        h = self.norm(x_t.float())
+        q = F.normalize(F.silu(self.proj_q(h)).view(B, self.n_heads, self.dh), dim=-1, eps=1e-6)
+        k = F.normalize(F.silu(self.proj_k(h)).view(B, self.n_heads, self.dh), dim=-1, eps=1e-6)
+        v = F.silu(self.proj_v(h)).view(B, self.n_heads, self.dh)
+        beta = 2.0 * torch.sigmoid(self.proj_beta(h)).unsqueeze(-1)
+        alpha = torch.sigmoid(self.proj_decay(h)).view(B, self.n_heads, 1, 1)
+        th = self.proj_theta(h).view(B, self.n_heads, self.half)
+        g = F.silu(self.proj_gate(h)).view(B, self.n_heads, self.dh)
+
+        y, new_state = self._step_core(state, q, k, v, beta, alpha, torch.cos(th), torch.sin(th))
+        out = self.out_proj((self.head_norm(y) * g).reshape(B, self.mem_dim))
+        return x_t.float() + out, new_state
+
+    def forward(
+        self,
+        x_seq: torch.Tensor,
+        keep: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            B, T, _ = x_seq.shape
+            h = self.norm(x_seq.float())
+            q_all = F.normalize(F.silu(self.proj_q(h)).view(B, T, self.n_heads, self.dh), dim=-1, eps=1e-6)
+            k_all = F.normalize(F.silu(self.proj_k(h)).view(B, T, self.n_heads, self.dh), dim=-1, eps=1e-6)
+            v_all = F.silu(self.proj_v(h)).view(B, T, self.n_heads, self.dh)
+            b_all = 2.0 * torch.sigmoid(self.proj_beta(h)).unsqueeze(-1)
+            a_all = torch.sigmoid(self.proj_decay(h)).view(B, T, self.n_heads, 1, 1)
+            th_all = self.proj_theta(h).view(B, T, self.n_heads, self.half)
+            cos_all, sin_all = torch.cos(th_all), torch.sin(th_all)
+            g_all = F.silu(self.proj_gate(h)).view(B, T, self.n_heads, self.dh)
+
+            S = self.init_state(B, x_seq.device)
+            ys = []
+            for t in range(T):
+                y_t, S_new = self._step_core(
+                    S, q_all[:, t], k_all[:, t], v_all[:, t],
+                    b_all[:, t], a_all[:, t], cos_all[:, t], sin_all[:, t],
+                )
+                if keep is not None:
+                    m = keep[:, t].view(B, 1, 1, 1).float()
+                    S = m * S_new + (1.0 - m) * S
+                else:
+                    S = S_new
+                ys.append(y_t)
+            y_seq = torch.stack(ys, dim=1)
+            gated = (self.head_norm(y_seq) * g_all).reshape(B, T, self.mem_dim)
+            return x_seq.float() + self.out_proj(gated)
+
+
+class RotaryHouseholderMatrixMemory(nn.Module):
+    """Multi-layer Best-of-Both-Worlds Rotary-Phase Matrix Householder episode memory."""
+
+    def __init__(
+        self,
+        latent_dim: int = 256,
+        action_dim: int = 7,
+        mem_dim: int = 256,
+        n_layers: int = 2,
+        n_heads: int = 8,
+    ) -> None:
+        super().__init__()
+        self.mem_dim = mem_dim
+        self.in_proj = nn.Sequential(
+            nn.Linear(latent_dim + action_dim, mem_dim),
+            _RMSNorm(mem_dim),
+        )
+        self.layers = nn.ModuleList([
+            RotaryHouseholderMatrixLayer(mem_dim=mem_dim, n_heads=n_heads)
+            for _ in range(n_layers)
+        ])
+
+    def init_state(self, batch_size: int, device: torch.device) -> list[torch.Tensor]:
+        return [layer.init_state(batch_size, device) for layer in self.layers]
+
+    def step(
+        self,
+        z_t: torch.Tensor,
+        a_prev: torch.Tensor,
+        state: list[torch.Tensor],
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        x = self.in_proj(torch.cat([z_t.float(), a_prev.float()], dim=-1))
+        new_states = []
+        for layer, st in zip(self.layers, state):
+            x, nst = layer.step(x, st)
+            new_states.append(nst)
+        return x, new_states
+
+    def forward(
+        self,
+        z_seq: torch.Tensor,
+        a_prev_seq: torch.Tensor,
+        keep: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            x = self.in_proj(torch.cat([z_seq.float(), a_prev_seq.float()], dim=-1))
+            for layer in self.layers:
+                x = layer(x, keep=keep)
+            return x
+
+
+__all__ = [
+    "ComplexHouseholderMatrixLayer",
+    "ComplexHouseholderMatrixMemory",
+    "ComplexPhaseHouseholderLayer",
+    "ComplexPhaseHouseholderMemory",
+    "HouseholderMatrixLayer",
+    "HouseholderMatrixMemory",
+    "RotaryHouseholderMatrixLayer",
+    "RotaryHouseholderMatrixMemory",
+]

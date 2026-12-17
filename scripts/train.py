@@ -1,22 +1,20 @@
-"""saryu-25M: the scale run (from the repo root: python scripts/train.py). Every component pre-validated at 5M; nothing untested.
+"""Train one or more arms on enwik8 (from the repo root: python scripts/train.py).
 
-COMPOSITION (all measured at 5M, six seeds of base): v3 anatomy (worth 0.46 bpc) +
-exact chunkwise kernel (7x; causal to float dust) + modern recipe (WSD, no decay on
-1D params, residual init 1/sqrt(2nl), z-loss; Muon excluded -- measured marginal) +
-train-short-run-long (ctx 128 is a pure compute choice; measured no context tax).
-nl=4 WIDE, not deeper (v5depth: width beat depth at fixed budget; at 25M, d~740
-gives head-dim ~92, far above the capacity floor).
+Recipe: WSD schedule, no decay on 1-D params, residual init 1/sqrt(2nl), z-loss, optional Muon.
+Checkpoints carry the model's full config (saryu.model.checkpoint_dict), so load_checkpoint,
+serve.py and talk.py rebuild any arm exactly, and resume restores data order and both optimizers.
 
-REGISTERED, zero knobs to adjust afterward:
-  bpc@128 in [1.55, 1.68] at 10,000 steps (small-char-LM scaling for 5x params;
-  stated as a band because we have one scale point, not a fitted slope -- honest).
-  bpc improves MONOTONICALLY with eval context (the architectural signature holds
-  at scale) -- bpc@8192 < bpc@128 by >= 0.10.
-  s/step in [0.9, 1.4] on the T4 (kernel arithmetic, ~5x the 5M cost).
-  VULCAN-WATCH (named in advance): if the band is missed, the registered number
-  rules -- no post-hoc story about steps or learning rate gets to rescue it.
-Checkpoint saved for the register audit at scale (does L3H1-style localization
-persist? do NEW registers appear at 5x capacity?).
+ARCH picks the architecture; everything else about the arm comes from the environment:
+  ARCH=saryu        the recurrence. MEMORY=1 adds the corrected matrix memory (output gate, A_log
+                    decay), GATE_LB=1 the forget-gate lower bound, ATTN_EVERY=4 the 3:1 hybrid.
+  ARCH=transformer  the same stack with every block attention (RoPE, GQA, gated) -- matched
+                    embeddings, FFN and head, so the comparison is the mixer alone.
+  ARCH=gru          pre-norm residual GRU (saryu.model.GRULM).
+Width is found by binary search to TARGET_PARAMS, so arms are parameter-matched.
+
+Session config for the launch: NL=8 CTX=512 BS=32 CHUNK=32 TARGET_PARAMS=23700000 (ACCUM=2 with
+MEMORY=1, which does not fit a T4 at BS=32 otherwise), SAVE and RESUME
+set, STEPS the TOTAL over all sessions (the WSD schedule spans them), WALLCAP_S per session.
 
 REFERENCES
   [Liu et al. 2025] Muon is Scalable for LLM Training, arXiv 2502.16982
@@ -29,7 +27,6 @@ import time
 
 import numpy as np
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 
 import sys
@@ -39,13 +36,16 @@ DEV = 'cuda' if torch.cuda.is_available() else 'cpu'
 TARGET_PARAMS = int(os.environ.get('TARGET_PARAMS', 25_000_000))
 CTX = int(os.environ.get('CTX', 128))
 BS = int(os.environ.get('BS', 48))
-NL, NH, NHH = int(os.environ.get('NL', 4)), 2, 8      # n_h reflections, NHH heads
-CHUNK = 8
+# Gradient accumulation: BS is split into ACCUM micro-batches. The memory arm's activations at
+# BS=32, T=512, d=512, 8 layers are ~21 GB against a T4's 15 -- ACCUM=2 brings them to ~11.
+ACCUM = int(os.environ.get('ACCUM', 1))
+assert BS % ACCUM == 0, 'BS must divide by ACCUM'
+NL = int(os.environ.get('NL', 4))
 STEPS = int(os.environ.get('STEPS', 10000))
 EVAL_LENS = [int(x) for x in os.environ.get('EVAL_LENS','128,512,2048,8192').split(',') if x.strip()]
 SCORE_LAST = 128
 EVAL_WINDOWS = 64
-WALLCAP_S = float(os.environ.get('WALLCAP_S', 9000))
+WALLCAP_S = float(os.environ.get('WALLCAP_S', 9 * 3600))   # one Kaggle session, eval after
 
 if DEV == 'cuda':
     cap = torch.cuda.get_device_capability(0)
@@ -58,10 +58,24 @@ if DEV == 'cuda':
 print('device ' + DEV, flush=True)
 
 
+def fetch_enwik8(dest='enwik8'):
+    """Download enwik8 from its canonical source. The Kaggle dataset is private to one account,
+    so a kernel on any other account finds no corpus; kernels have internet, so fetch it."""
+    import io
+    import urllib.request
+    import zipfile
+    print('corpus not found locally -> downloading enwik8', flush=True)
+    raw = urllib.request.urlopen('http://mattmahoney.net/dc/enwik8.zip', timeout=300).read()
+    with zipfile.ZipFile(io.BytesIO(raw)) as z, open(dest, 'wb') as f:
+        f.write(z.read('enwik8'))
+    return dest
+
+
 def load(vocab_min=100):
     cands = glob.glob('/kaggle/input/**/enwik8', recursive=True)
     _local = os.environ.get('CORPUS', 'corpus/enwik8')
-    _p = cands[0] if cands else (_local if os.path.exists(_local) else 'enwik8')
+    _p = cands[0] if cands else (_local if os.path.exists(_local)
+                                 else 'enwik8' if os.path.exists('enwik8') else fetch_enwik8())
     raw = open(_p, 'rb').read().decode('utf-8', errors='ignore')
     if os.environ.get('CHARS'):        # laptop: cap the corpus to keep encode time sane
         raw = raw[:int(os.environ['CHARS'])]
@@ -73,7 +87,7 @@ def load(vocab_min=100):
 
 
 # model code: saryu/model.py (identical to what this script trained)
-from saryu.model import chunkwise, sequential, RMSNorm, SaryuV3Block, SwiGLU, SaryuV3LM  # noqa: E402,F401
+from saryu.model import GRULM, NHH, SaryuV3Block, SaryuV3LM, checkpoint_dict  # noqa: E402
 
 
 def _ns5(G, steps=5):
@@ -122,25 +136,6 @@ def wsd_lambda(step, total, warm=0.05, decay=0.2):
     if step < d0:
         return 1.0
     return max(0.0, (total - step) / max(total - d0, 1))
-
-
-class GRULM(nn.Module):
-    kind = 'gru'
-
-    def __init__(self, vocab, d, nl):
-        super().__init__()
-        self.emb = nn.Embedding(vocab, d)
-        nn.init.normal_(self.emb.weight, std=0.02)
-        self.rnn = nn.GRU(d, d, num_layers=nl, batch_first=True)
-        self.head = nn.Linear(d, vocab)
-        self.d, self.nl = d, nl
-
-    def forward(self, idx):
-        h, _ = self.rnn(self.emb(idx))
-        return self.head(h)
-
-    def state_floats(self, L=None):
-        return self.d * self.nl
 
 
 def sized(ctor, vocab, target, nl, lo=64, hi=2048):
@@ -195,22 +190,6 @@ def bpc_at(m, va, L, ends):
     return tot / ntok / math.log(2)
 
 
-# ------------------------------------------------------------ exactness self-check
-torch.manual_seed(0)
-blk = SaryuV3Block(64)
-zt = torch.randn(2, 64, 64)
-u, beta, a, b = blk.mix(zt)
-uf = u.permute(0, 2, 1, 3, 4).reshape(2 * NHH, 64, NH, 64 // NHH)
-bf_ = beta.permute(0, 2, 1, 3).reshape(2 * NHH, 64, NH)
-af = a.permute(0, 2, 1).reshape(2 * NHH, 64)
-bbf = b.permute(0, 2, 1, 3).reshape(2 * NHH, 64, 64 // NHH)
-h0 = blk.h0[None].expand(2, NHH, 64 // NHH).reshape(2 * NHH, 64 // NHH)
-with torch.no_grad():
-    err = float((chunkwise(h0, uf, bf_, af, bbf)
-                 - sequential(h0, uf, bf_, af, bbf)).abs().max())
-print('kernel self-check on the v3 module: max err {:.2e}'.format(err), flush=True)
-assert err < 1e-3, 'chunkwise != sequential on this module -- aborting'
-
 # ------------------------------------------------------------ main
 t0 = time.time()
 data, V = load()
@@ -224,9 +203,13 @@ _n = len(data)
 tr, va, te = data[:int(0.90 * _n)], data[int(0.90 * _n):int(0.95 * _n)], data[int(0.95 * _n):]
 
 def modern_init(m, nl):
+    """Residual-branch output projections scaled by 1/sqrt(2nl). The attention block names its
+    projection `o`, the recurrent block `out`; the GRU has no residual projection to scale."""
+    if not hasattr(m, 'mix'):
+        return m
     with torch.no_grad():
         for blk in m.mix:
-            blk.out.weight.mul_(1.0 / (2 * nl) ** 0.5)
+            (blk.out if hasattr(blk, 'out') else blk.o).weight.mul_(1.0 / (2 * nl) ** 0.5)
         for f in m.ffn:
             f.w2.weight.mul_(1.0 / (2 * nl) ** 0.5)
     return m
@@ -257,25 +240,84 @@ def parse_arms(spec, seeds):
 
 
 ARMS = (parse_arms(os.environ['ARMS'], os.environ.get('SEEDS', '0'))
-        if os.environ.get('ARMS') else [('saryu-25M', 'adamw', 1e-3, 0)])
+        if os.environ.get('ARMS') else [('adamw@0.001 s0', 'adamw', 1e-3, 0)])
 results = []
-# gate options (defaults reproduce the trained configuration exactly); see saryu/model.py
-TIMESCALES = os.environ.get('GATE_TIMESCALES', '0') == '1'
-WRITE_SCALE = os.environ.get('WRITE_SCALE', '0') == '1'
-# with timescales on, the input term of the gate is scaled by this so the per-head bias ladder is
-# not swamped; 1.0 reproduces the first (invalid) attempt
-GATE_W_SCALE = float(os.environ.get('GATE_W_SCALE', 0.01))
-FREEZE_GATE_BIAS = os.environ.get('FREEZE_GATE_BIAS', '0') == '1'
-GATE_CEILING = os.environ.get('GATE_CEILING', '0') == '1'
+ARCH = os.environ.get('ARCH', 'saryu')
+if ARCH not in ('saryu', 'transformer', 'gru'):
+    raise SystemExit('ARCH must be saryu, transformer or gru, not {!r}'.format(ARCH))
 # chunk size is exact at any value; 32-64 is 3-6x faster than 8 on a T4 (evidence/results/
 # kernel_profile.txt). The released checkpoints were trained at 8.
 CHUNK_TRAIN = int(os.environ.get('CHUNK', 32))
+_on = lambda k: os.environ.get(k, '0') == '1'           # noqa: E731
+# MEMORY=1 is the memory as corrected on 2026-09-22 and measured by evidence/efficiency.py's
+# saryu-mem arm: output gate, A_log decay (floor -3), decoupled write. Its chunk is left to the
+# block, which picks one float32 can hold at that floor.
+MEM_KW = (dict(memory=True, mem_decay=True, mem_decouple=True, mem_ogate=True, mem_alog=True)
+          if _on('MEMORY') else {})
+MODEL_KW = dict(
+    # gate options, off by default (defaults reproduce the released checkpoints)
+    timescales=_on('GATE_TIMESCALES'), write_scale=_on('WRITE_SCALE'),
+    # with timescales on, the gate's input term is scaled by this so the bias ladder is not swamped
+    gate_w_scale=float(os.environ.get('GATE_W_SCALE', 0.01)),
+    freeze_gate_bias=_on('FREEZE_GATE_BIAS'), gate_ceiling=_on('GATE_CEILING'),
+    gate_lb=_on('GATE_LB'), chunk=CHUNK_TRAIN,
+    # CONV_INIT=normal: short convs at N(0, 0.02), no bias, as the incumbents do
+    conv_init=os.environ.get('CONV_INIT', 'default'),
+    attn_every=(1 if ARCH == 'transformer' else int(os.environ.get('ATTN_EVERY', 0)) or None),
+    # BO_PRELUDE / BO_CODA: boundary operator with that prelude-core-coda split; GROW_AT (a
+    # fraction of STEPS): the core is two passes and the second is copied in and switched on then
+    # (arXiv 2609.19107; evidence/results/growth_result.json)
+    bo_prelude=int(os.environ.get('BO_PRELUDE', 0)), bo_coda=int(os.environ.get('BO_CODA', 0)),
+    grow_passes=bool(os.environ.get('GROW_AT')),
+    **MEM_KW)
+GROW_AT = float(os.environ['GROW_AT']) if os.environ.get('GROW_AT') else None
 
 
 def _ctor(vocab, width, nl):
-    return SaryuV3LM(vocab, width, nl, timescales=TIMESCALES, write_scale=WRITE_SCALE,
-                     gate_w_scale=GATE_W_SCALE, freeze_gate_bias=FREEZE_GATE_BIAS,
-                     gate_ceiling=GATE_CEILING, chunk=CHUNK_TRAIN)
+    if ARCH == 'gru':
+        return GRULM(vocab, width, nl)
+    return SaryuV3LM(vocab, width, nl, **MODEL_KW)
+
+
+def self_check():
+    """Kernel vs step-by-step recurrence on THIS arm's configuration, at the training chunk, in
+    float32 -- the dtype that trains. The check this replaced ran a bare level-1 block at chunk 8,
+    so it could not see the memory, the hybrid, or a chunk that overflows float32; the float64 test
+    suite was green on a configuration that trained NaN."""
+    if ARCH == 'gru':
+        return
+    torch.manual_seed(0)
+    # a prelude-core-coda split needs the real depth; the plain stack checks at 2 layers as before
+    m = _ctor(64, 64, NL if MODEL_KW['bo_prelude'] else 2).eval()
+    if getattr(m, 'grow_passes', False):
+        m.grow()                       # check the grown stack, the one most of training runs
+    for blk in m.mix:                  # zero-init output maps would hide the memory path entirely
+        if getattr(blk, 'memory', False):
+            torch.nn.init.normal_(blk.m_out.weight, std=0.05)
+    x = torch.randint(0, 64, (2, 2 * CHUNK_TRAIN + 5))
+    try:
+        with torch.no_grad():
+            SaryuV3Block.USE_KERNEL = True
+            fast = m(x)
+            SaryuV3Block.USE_KERNEL = False
+            slow = m(x)
+    finally:
+        SaryuV3Block.USE_KERNEL = True
+    err = float((fast - slow).abs().max())
+    print('kernel self-check ({}, chunk {}): max err {:.2e}'.format(ARCH, CHUNK_TRAIN, err),
+          flush=True)
+    assert torch.isfinite(fast).all() and err < 1e-3, 'kernel != sequential on this arm -- aborting'
+
+
+def save(path, m, name, step, opt, opt2, g):
+    """Atomic: a session killed mid-write must not leave a truncated checkpoint in place."""
+    torch.save(checkpoint_dict(m, arm=name, step=step, opt=opt.state_dict(), gen=g.get_state(),
+                               opt2=(opt2.state_dict() if opt2 is not None else None),
+                               use_kernel=SaryuV3Block.USE_KERNEL), path + '.tmp')
+    os.replace(path + '.tmp', path)
+
+
+self_check()
 
 
 for name, mode, arm_lr, arm_seed in ARMS:
@@ -307,6 +349,16 @@ for name, mode, arm_lr, arm_seed in ARMS:
     g = torch.Generator().manual_seed(1 + arm_seed)
     _start = 0
     _r = os.environ.get('RESUME')
+    if _r and not os.path.exists(_r):
+        # Kaggle mounts datasets at paths that vary (/kaggle/input/<slug>/ or
+        # /kaggle/input/datasets/<owner>/<slug>/); look for the file by name. A RESUME that finds
+        # nothing is an error: silently starting from scratch would spend a session re-training
+        # what the last one already learned, under a log that looks like a resume.
+        import glob as _glob
+        _found = sorted(_glob.glob('/kaggle/input/**/' + os.path.basename(_r), recursive=True))
+        if not _found:
+            raise FileNotFoundError('RESUME={} not found (nor under /kaggle/input)'.format(_r))
+        _r = _found[0]
     if _r and os.path.exists(_r):
         _ck = torch.load(_r, map_location=DEV, weights_only=False)
         m.load_state_dict(_ck['state'])
@@ -320,7 +372,10 @@ for name, mode, arm_lr, arm_seed in ARMS:
         # with a loss curve that looks perfectly healthy. A two-session run would have been one
         # session of data seen twice.
         if 'gen' in _ck:
-            g.set_state(_ck['gen'])
+            # map_location=DEV moves the saved generator state onto the GPU with everything else,
+            # and a CPU generator only takes a CPU ByteTensor: the resume test ran on CPU and could
+            # not see this; the first resumed GPU session died on it (2026-09-25)
+            g.set_state(_ck['gen'].cpu())
         else:
             print('  WARNING: checkpoint has no generator state; data order restarts and this'
                   ' session will repeat batches already seen', flush=True)
@@ -328,32 +383,58 @@ for name, mode, arm_lr, arm_seed in ARMS:
         # restarted its momentum from zero every session.
         if opt2 is not None and _ck.get('opt2') is not None:
             opt2.load_state_dict(_ck['opt2'])
+        # A session that fell back to the sequential path did so because the kernel went
+        # non-finite; resuming on the kernel would walk straight back into it.
+        if _ck.get('use_kernel') is False:
+            SaryuV3Block.USE_KERNEL = False
+            print('  checkpoint ran on the sequential path; staying on it', flush=True)
         print('  RESUMED from {} at step {}'.format(_r, _start), flush=True)
+    name = '{} {}'.format(ARCH, name)
     print('{}: d={} {:,} params'.format(name, d, n), flush=True)
     t1, done, skips = time.time(), _start, 0
     for s in range(_start, STEPS):
+        # GROWTH: at GROW_AT * STEPS the dormant second core pass becomes a copy of the first. The
+        # flag is a saved buffer, so a session that resumes past this point is already grown.
+        if GROW_AT is not None and s >= int(GROW_AT * STEPS) and not int(m.grown):
+            m.grow()
+            print('  GREW at step {}: {} blocks run per step'.format(s, m.blocks_run()), flush=True)
         i = torch.randint(0, len(tr) - CTX - 1, (BS,), generator=g)
-        x = torch.stack([tr[j:j + CTX] for j in i]).to(DEV)
-        y = torch.stack([tr[j + 1:j + CTX + 1] for j in i]).to(DEV)
-        lg = m(x)
-        loss = F.cross_entropy(lg.reshape(-1, V), y.reshape(-1))
-        if mode != 'old':
-            loss = loss + 1e-4 * torch.logsumexp(lg, -1).pow(2).mean()   # z-loss
-        if not torch.isfinite(loss):
-            skips += 1
-            opt.zero_grad()
-            sch.step()
-            if skips == 25 and SaryuV3Block.USE_KERNEL:
-                SaryuV3Block.USE_KERNEL = False
-                print('  25 non-finite losses -> permanent fallback to sequential path',
-                      flush=True)
-            done = s + 1
-            continue
         opt.zero_grad()
         if opt2 is not None:
             opt2.zero_grad()
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
+        loss, finite = 0.0, True
+        for mi in i.chunk(ACCUM):
+            x = torch.stack([tr[j:j + CTX] for j in mi]).to(DEV)
+            y = torch.stack([tr[j + 1:j + CTX + 1] for j in mi]).to(DEV)
+            lg = m(x)
+            ml = F.cross_entropy(lg.reshape(-1, V), y.reshape(-1))
+            if mode != 'old':
+                ml = ml + 1e-4 * torch.logsumexp(lg, -1).pow(2).mean()   # z-loss
+            if not torch.isfinite(ml):
+                finite = False
+                break
+            (ml / ACCUM).backward()
+            loss += float(ml.detach()) / ACCUM
+        if not finite:
+            skips += 1
+            opt.zero_grad()
+            sch.step()
+            if skips >= 25 and SaryuV3Block.USE_KERNEL:
+                SaryuV3Block.USE_KERNEL = False
+                print('  25 non-finite steps -> permanent fallback to sequential path (~7x '
+                      'slower; this session will reach far fewer steps)', flush=True)
+            done = s + 1
+            continue
+        # A finite loss can still backpropagate a non-finite gradient (the float32 overflow found
+        # on 2026-09-22 did both), and clipping a NaN norm writes NaN into every weight.
+        if not torch.isfinite(torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)):
+            skips += 1
+            opt.zero_grad()
+            if opt2 is not None:
+                opt2.zero_grad()
+            sch.step()
+            done = s + 1
+            continue
         opt.step()
         if opt2 is not None:
             fac = wsd_lambda(s, STEPS)
@@ -364,14 +445,10 @@ for name, mode, arm_lr, arm_seed in ARMS:
         done = s + 1
         if done % 1000 == 0:
             print('  step {:>5} train bpc {:.3f} {:.0f}s'.format(
-                done, float(loss.detach()) / math.log(2), time.time() - t1), flush=True)
+                done, loss / math.log(2), time.time() - t1), flush=True)
         _sv = os.environ.get('SAVE', '')
         if _sv and done % max(1, int(os.environ.get('SAVE_EVERY', 500))) == 0:
-            torch.save({'state': m.state_dict(), 'arm': name, 'd': d, 'step': done,
-                        'opt': opt.state_dict(), 'gen': g.get_state(),
-                        'opt2': (opt2.state_dict() if opt2 is not None else None)},
-                       _sv + '.tmp')
-            os.replace(_sv + '.tmp', _sv)
+            save(_sv, m, name, done, opt, opt2, g)
             print('    saved at step {}'.format(done), flush=True)
         if time.time() - t1 > WALLCAP_S:
             print('  WALLCAP at {}'.format(done), flush=True)
@@ -389,25 +466,26 @@ for name, mode, arm_lr, arm_seed in ARMS:
                 torch.cuda.empty_cache()
         print('  bpc@{:<5} {:.4f}'.format(L, row[L]), flush=True)
     print('  non-finite steps skipped: {}'.format(skips), flush=True)
-    results.append((name, d, n, done, ts, row))
-    _sv = os.environ.get('SAVE', '/kaggle/working/saryu_25m.pt')
+    results.append((name, d, n, done, ts / max(done - _start, 1), skips,
+                    SaryuV3Block.USE_KERNEL, row))
+    # Final save. SAVE if given; on Kaggle a default in the output directory; locally, nothing
+    # (the old default was a /kaggle path, so a local run crashed after training).
+    _sv = os.environ.get('SAVE') or ('/kaggle/working/saryu.pt' if os.path.isdir('/kaggle/working')
+                                     else '')
     if _sv:
-        torch.save({'state': m.state_dict(), 'arm': name, 'd': d, 'step': done,
-                    'opt': opt.state_dict(), 'gen': g.get_state(),
-                    'opt2': (opt2.state_dict() if opt2 is not None else None)}, _sv)
+        save(_sv, m, name, done, opt, opt2, g)
     del m, opt
     if DEV == 'cuda':
         torch.cuda.empty_cache()
 
 print('=' * 92)
-print('SARYU-25M: the scale run (seed 0)')
-print('{:>14} {:>5} {:>10} {:>6} {:>8} '.format('arm', 'd', 'params', 'steps', 's/step')
+print('RESULTS  arch {}  ctx {}  batch {}'.format(ARCH, CTX, BS))
+print('{:>22} {:>5} {:>11} {:>6} {:>7} {:>6} '.format('arm', 'd', 'params', 'steps', 's/step',
+                                                    'skips')
       + ' '.join('{:>10}'.format('bpc@' + str(L)) for L in EVAL_LENS))
 print('-' * 92)
-for name, d, n, done, ts, row in results:
-    print('{:>14} {:>5} {:>10,} {:>6} {:>8.3f} '.format(name, d, n, done, ts / max(done, 1))
-          + ' '.join('{:>10.4f}'.format(row[L]) for L in EVAL_LENS))
-print()
-print('  reference: v3.1 across seeds 0/1: bpc@128 1.7867/1.7934, bpc@8192 1.6065/1.6180')
-print('  v3 closing most of the gap -> the v1 loss was ANATOMY, not the transport')
-print('  s/step is the kernel dividend; v1 could not finish its budget, v3 should')
+for name, d, n, done, sps, skips, kern, row in results:
+    print('{:>22} {:>5} {:>11,} {:>6} {:>7.3f} {:>6} '.format(name, d, n, done, sps, skips)
+          + ' '.join('{:>10.4f}'.format(row[L]) for L in EVAL_LENS)
+          + ('' if kern else '   SEQUENTIAL FALLBACK'))
+print('  s/step is over this session only; skips counts non-finite losses and gradients.')

@@ -1,0 +1,74 @@
+[
+ {
+  "arm": "base",
+  "seed": 0,
+  "bpc": 1.5903442534421577,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23714977,
+  "minutes": 54.1,
+  "cos_after_4": -0.4597,
+  "cos_after_8": -0.4419,
+  "lam": 0.1
+ },
+ {
+  "arm": "base",
+  "seed": 1,
+  "bpc": 1.5955625080389744,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23714977,
+  "minutes": 108.0,
+  "cos_after_4": -0.46,
+  "cos_after_8": -0.4417,
+  "lam": 0.1
+ },
+ {
+  "arm": "straight4",
+  "seed": 0,
+  "bpc": 1.6207870314583717,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23714977,
+  "minutes": 162.3,
+  "cos_after_4": 0.6275,
+  "cos_after_8": 0.0749,
+  "lam": 0.1
+ },
+ {
+  "arm": "straight4",
+  "seed": 1,
+  "bpc": 1.6159663792525185,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23714977,
+  "minutes": 216.6,
+  "cos_after_4": 0.6198,
+  "cos_after_8": 0.2141,
+  "lam": 0.1
+ },
+ {
+  "arm": "straightall",
+  "seed": 0,
+  "bpc": 1.6104227549781007,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23714977,
+  "minutes": 63.8,
+  "cos_after_4": 0.4669,
+  "cos_after_8": 0.4206,
+  "lam": 0.1
+ },
+ {
+  "arm": "straightall",
+  "seed": 1,
+  "bpc": 1.6019602841489022,
+  "steps": 2400,
+  "block_steps": 19200,
+  "params": 23714977,
+  "minutes": 127.5,
+  "cos_after_4": 0.4688,
+  "cos_after_8": 0.4275,
+  "lam": 0.1
+ }
+]

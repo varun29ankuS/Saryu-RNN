@@ -1,0 +1,16 @@
+STRAIGHTENING SARYU'S HIDDEN STATES (evidence/straighten.py) -- 2026-09-28. Same harness, data, steps (2400),
+evaluation and seeds as growth.py; 8 Saryu blocks, 23.7M params; curvature penalty lambda 0.1.
+bpc on enwik8 validation, 256 windows of 512. cos = mean cosine between consecutive velocities (1 = straight).
+
+  arm           seed 0   seed 1     mean   vs base   cos after 4   cos after 8
+  base          1.5903   1.5956   1.5930               -0.460        -0.442
+  straight4     1.6208   1.6160   1.6184   +0.0254      +0.624        +0.145
+  straightall   1.6104   1.6020   1.6062   +0.0132      +0.468        +0.424
+
+READ: registered prediction HOLDS. Neither straightening arm beats base; both are worse on both seeds.
+The penalty does what it says -- the trajectories turn from zig-zagging (cos -0.46: consecutive steps
+point partly backwards) to fairly straight (+0.47 to +0.62) -- and prediction gets worse for it. Base
+reproduced growth.py's base to four decimals on both seeds, so the harness is stable.
+Saryu's natural state path zig-zags, and at character level that shape is doing work: forcing it
+smooth costs 0.013-0.025 bpc. Straightening is a planning aid for world models, not a free
+regulariser for a sequence model. Not adopted.

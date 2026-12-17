@@ -1,0 +1,26 @@
+PLATONIC ALIGNMENT, MATCHED PAIR -- 2026-09-26
+===============================================
+Saryu (plain) and a transformer (scripts/train.py ARCH=transformer: every block RoPE+GQA+gated
+attention), trained identically: launch shape NL=8 CTX=512 BS=32, TARGET_PARAMS 23.7M, AdamW 1e-3
+WSD, 5,720 steps (93.7M enwik8 characters), seed 0. Kernels YOUR_KAGGLE_USERNAME/saryu-plat-{saryu,transformer}.
+Alignment: evidence/platonic.py (PRH protocol, WIT-1024, DINOv2-base, mutual-kNN k=10, max over
+layer pairs; chance 0.0098).
+
+                  params    bpc@512   alignment (mutual-kNN@10)   best text layer
+  saryu           23.71M    1.4234    0.0503                       6 of 9
+  transformer     23.52M    1.2810    0.0416                       6 of 9
+  (unmatched references, evidence/results/platonic_result.json: saryu-25m 0.0414, untrained saryu
+   0.0276, Qwen3-0.6B 0.0729)
+
+READ
+  At equal size, data and tokens the transformer models the text better (0.142 bpc lower) and yet
+  aligns LESS with the image model. The PRH finding is that alignment rises with competence; here
+  the more competent model is the less aligned one, so architecture moves alignment independently
+  of loss at this scale.
+
+NOT CLAIMED
+  One training seed per architecture. The sampling error of the alignment over 1,024 pairs is
+  roughly 0.002-0.003, so the 0.009 gap is several of those, but the seed-to-seed spread of the
+  models themselves is unmeasured and could be as large. Character-level models at 24M params sit
+  far below where PRH measured (alignment 0.04-0.05 against 0.07 for a 0.6B transformer). Needed
+  before any claim: 2-3 seeds per arm, and a larger matched pair.

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import sys
 import time
@@ -43,7 +42,7 @@ torch.set_grad_enabled(False)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-CKPT = os.path.join(ROOT, 'checkpoints', 'saryu_v4b_last.pt')
+CKPT = os.environ.get('CKPT') or os.path.join(ROOT, 'checkpoints', 'saryu_v4b_last.pt')
 CORPUS = os.path.join(ROOT, 'corpus', 'enwik8')
 CACHE = os.path.join(HERE, 'saryu_ui_cache.npz')
 VOCAB = os.path.join(ROOT, 'saryu', 'enwik8_vocab.json')        # so the corpus is optional
@@ -91,15 +90,14 @@ itos = {i + 1: chr(int(c)) for i, c in enumerate(keep)}
 itos[0] = '?'
 V = len(keep) + 1
 
-ck = torch.load(CKPT, map_location='cpu', weights_only=False)
-model = _m.SaryuV3LM(V, ck['d'], 4, use_vemb=True)
-model.load_state_dict(ck['state'])
+model, ck = _m.load_checkpoint(CKPT)
 model.eval()
 D = ck['d']
 NL = model.nl
-H = _m.NHH
+_rec = next(b for b in model.mix if isinstance(b, _m.SaryuV3Block))   # heads, from the model
+H = _rec.H
 DH = D // H
-NH = _m.NH
+NH = _rec.nh
 NPARAM = sum(p.numel() for p in model.parameters())
 print('loaded arm {!r}: {:,} params, vocab {}, d={} L={} H={} dh={}'.format(
     ck['arm'], NPARAM, V, D, NL, H, DH), flush=True)

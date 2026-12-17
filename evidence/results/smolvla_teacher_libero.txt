@@ -1,0 +1,32 @@
+SmolVLA TEACHER REPRODUCTION -- LIBERO, 2026-09-29.
+
+Policy: HuggingFaceVLA/smolvla_libero (Apache-2.0), evaluated as downloaded with LeRobot's own lerobot-eval
+(robotics/eval_smolvla_libero.py). 10 tasks x 10 episodes per suite, seed 1000, one T4 per suite.
+
+  suite            ours     paper (arXiv 2506.01844)   kernel
+  libero_spatial   71.0%    90%                        (batch 10)
+  libero_object    69.0%    96%                        YOUR_KAGGLE_USERNAME/saryu-vla-object-b5 (batch 5)
+  libero_goal      70.0%    92%                        (batch 10)
+  libero_10        33.0%    71%                        YOUR_KAGGLE_USERNAME/saryu-vla-long-b5 (batch 5)
+  average          60.8%    87.3%
+
+Object and Long first timed out (12 h) or ran out of memory at eval batch 10 and were rerun at batch 5.
+Our reproduction is clearly lower than the paper, by 26.5 points on average and on every suite.
+The cause is not identified: the 10-episode libero_object smoke test at batch 1 scored 9/10, so eval batch
+size, simulator version or preprocessing differences are candidates. All Saryu comparisons in
+smolvla_saryu_libero.txt use this same protocol, so they are like-for-like with these numbers, not the paper's.
+
+RE-SCORE AT n_action_steps=10 (YOUR_KAGGLE_USERNAME/saryu-vla-teacher-n10), 2026-09-30.
+Same checkpoint, seed and protocol (10 episodes/task, eval batch 5); only --policy.n_action_steps=10.
+
+  suite            n_action_steps 1   n_action_steps 10
+  libero_spatial   71.0%              55.0%
+  libero_object    69.0%              72.0%
+  libero_goal      70.0%              71.0%
+  libero_10        33.0%              45.0%
+  average          60.8%              60.8%
+
+READ: the average does not move. Executing 10 actions per chunk helps Long (+12) and hurts Spatial (-16);
+the task-0 diagnostic (2/10 -> 8/10, smolvla_eval_settings.txt) did not generalise. n_action_steps is NOT
+the cause of the gap to the paper (87.3%); that remains unexplained. Evals still use 10: same score,
+about 3x cheaper.

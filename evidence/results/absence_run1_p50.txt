@@ -1,0 +1,33 @@
+ABSENCE  4-pair MQAR, half the queries unstored; d=128 H=8 nh=2 L=2, 3000 steps, 2 seeds; chance: present 0.25 of stored values, absent 0.5 by always saying ABSENT
+    presence=False seed=0 step 500: present 0.000 absent 1.000 false-recall 0.000
+    presence=False seed=0 step 1000: present 0.000 absent 1.000 false-recall 0.000
+    presence=False seed=0 step 1500: present 0.000 absent 1.000 false-recall 0.000
+    presence=False seed=0 step 2000: present 0.011 absent 0.996 false-recall 0.004
+    presence=False seed=0 step 2500: present 0.000 absent 0.987 false-recall 0.013
+    presence=False seed=0 step 3000: present 0.004 absent 0.978 false-recall 0.022
+    presence=False seed=1 step 500: present 0.000 absent 1.000 false-recall 0.000
+    presence=False seed=1 step 1000: present 0.000 absent 1.000 false-recall 0.000
+    presence=False seed=1 step 1500: present 0.000 absent 1.000 false-recall 0.000
+    presence=False seed=1 step 2000: present 0.004 absent 0.996 false-recall 0.004
+    presence=False seed=1 step 2500: present 0.000 absent 1.000 false-recall 0.000
+    presence=False seed=1 step 3000: present 0.004 absent 0.996 false-recall 0.004
+    presence=True seed=0 step 500: present 0.000 absent 1.000 false-recall 0.000
+    presence=True seed=0 step 1000: present 0.000 absent 1.000 false-recall 0.000
+    presence=True seed=0 step 1500: present 0.000 absent 1.000 false-recall 0.000
+    presence=True seed=0 step 2000: present 0.004 absent 0.987 false-recall 0.013
+    presence=True seed=0 step 2500: present 0.000 absent 0.996 false-recall 0.004
+    presence=True seed=0 step 3000: present 0.007 absent 0.961 false-recall 0.039
+    presence=True seed=1 step 500: present 0.000 absent 1.000 false-recall 0.000
+    presence=True seed=1 step 1000: present 0.000 absent 1.000 false-recall 0.000
+    presence=True seed=1 step 1500: present 0.000 absent 1.000 false-recall 0.000
+    presence=True seed=1 step 2000: present 0.046 absent 0.926 false-recall 0.061
+    presence=True seed=1 step 2500: present 0.071 absent 0.969 false-recall 0.026
+    presence=True seed=1 step 3000: present 0.124 absent 0.926 false-recall 0.074
+
+ presence seed  present  absent  false-recall  at step
+    False    0    0.011   0.996         0.004     2000
+    False    1    0.000   1.000         0.000      500
+     True    0    0.000   1.000         0.000      500
+     True    1    0.124   0.926         0.074     3000
+
+2190s

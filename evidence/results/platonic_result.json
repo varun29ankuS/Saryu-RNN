@@ -1,0 +1,23 @@
+{
+ "saryu-25m": {
+  "alignment": 0.04140624776482582,
+  "img_layer": 12,
+  "txt_layer": 3,
+  "txt_layers": 5,
+  "minutes": 1.1
+ },
+ "saryu-random": {
+  "alignment": 0.02763671986758709,
+  "img_layer": 12,
+  "txt_layer": 1,
+  "txt_layers": 5,
+  "minutes": 1.0
+ },
+ "qwen3-0.6b": {
+  "alignment": 0.07294922322034836,
+  "img_layer": 12,
+  "txt_layer": 28,
+  "txt_layers": 29,
+  "minutes": 7.1
+ }
+}

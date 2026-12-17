@@ -44,9 +44,7 @@ def build_vocab(vocab_min=100):
 
 print('loading vocab + checkpoint...', flush=True)
 stoi, itos, V = build_vocab()
-ck = torch.load(os.path.join(ROOT, 'checkpoints', 'saryu_v4b_last.pt'), map_location='cpu', weights_only=False)
-model = _m.SaryuV3LM(V, ck['d'], 4, use_vemb=True)
-model.load_state_dict(ck['state'])
+model, ck = _m.load_checkpoint(os.environ.get('CKPT') or os.path.join(ROOT, 'checkpoints', 'saryu_v4b_last.pt'))
 model.eval()
 n = sum(p.numel() for p in model.parameters())
 print('loaded arm {!r}: {:,} params, vocab {}'.format(ck['arm'], n, V), flush=True)

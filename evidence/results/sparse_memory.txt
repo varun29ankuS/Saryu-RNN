@@ -1,0 +1,13 @@
+
+SPARSE MEMORY (evidence/sparse_memory.py) -- 2026-09-26. MQAR, 256 entities, 6000 steps, best eval acc.
+
+  pairs        dense16        dense32        sparse4        sparse8
+      8      0.07/0.10      0.16/0.98      0.01/0.02      0.01/0.02
+     16      0.03/0.04      0.02/0.04      0.01/0.01      0.01/0.01
+     32      0.01/0.03      0.03/0.03      0.01/0.03      0.01/0.03
+
+READ: UNINFORMATIVE AS A CAPACITY TEST. With 256 entities and 6000 steps almost every run stayed near
+chance; only dense32 seed 1 solved 8 pairs (0.977). The one usable signal: at 8 pairs the routed arms
+(<= 0.02) learned WORSE than even dense16 (0.07-0.10) -- hard top-1 routing, with the router trained only
+through its read weight, slowed learning. Next: easier task (64 entities, 4-8 pairs), longer, and the
+published recipe details (soft/top-k routing warm-up, load-balancing loss) before judging the idea.
