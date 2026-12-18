@@ -732,6 +732,181 @@ class RotaryHouseholderMatrixMemory(nn.Module):
             return x
 
 
+class HouseholderTensor3DLayer(nn.Module):
+    """Order-3 Kronecker-Factored Householder Tensor Memory (3D -> 2D shadow -> 1D readout).
+
+    State T_t in R^{B x H x (d_c * d_k) x d_v} (representing a 3D tensor [d_c, d_k, d_v]):
+        p_t = vec(c_t outer k_t)  with ||c_t|| = ||k_t|| = 1 => ||p_t|| = 1
+        <p_1, p_2> = <c_1, c_2> * <k_1, k_2>  (orthogonal if EITHER context OR key differs!)
+        T_t = alpha_t * (I - beta_t p_t p_t^T) T_{t-1} + beta_t p_t v_t^T
+        q_t = vec(q_{c,t} outer q_{k,t})
+        y_t = RMSNorm(q_t^T T_t) * silu(g_t)  (strict norm-before-gate)
+
+    Uses only batched matmuls (no slow high-order einsum).
+    """
+
+    def __init__(
+        self,
+        mem_dim: int = 256,
+        n_heads: int = 8,
+        d_c: int = 4,
+        d_k: int = 8,
+    ) -> None:
+        super().__init__()
+        assert mem_dim % n_heads == 0
+        self.mem_dim = mem_dim
+        self.n_heads = n_heads
+        self.dv = mem_dim // n_heads
+        self.d_c = int(d_c)
+        self.d_k = int(d_k)
+        self.d_addr = self.d_c * self.d_k
+
+        self.norm = _RMSNorm(mem_dim)
+        self.proj_qc = nn.Linear(mem_dim, n_heads * self.d_c)
+        self.proj_qk = nn.Linear(mem_dim, n_heads * self.d_k)
+        self.proj_kc = nn.Linear(mem_dim, n_heads * self.d_c)
+        self.proj_kk = nn.Linear(mem_dim, n_heads * self.d_k)
+        self.proj_v = nn.Linear(mem_dim, mem_dim)
+        self.proj_beta = nn.Linear(mem_dim, n_heads)
+        self.proj_decay = nn.Linear(mem_dim, n_heads)
+        self.proj_gate = nn.Linear(mem_dim, mem_dim)
+
+        self.head_norm = _RMSNorm(self.dv)
+        self.out_proj = nn.Linear(mem_dim, mem_dim)
+        nn.init.constant_(self.proj_decay.bias, 2.5)  # alpha ~ 0.92 initially
+
+    def init_state(self, batch_size: int, device: torch.device) -> torch.Tensor:
+        return torch.zeros(batch_size, self.n_heads, self.d_addr, self.dv, device=device, dtype=torch.float32)
+
+    @staticmethod
+    def _kron_addr(c: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
+        """Unit-norm Kronecker address vec(c outer k): [..., H, d_c], [..., H, d_k] -> [..., H, d_c*d_k]."""
+        return (c.unsqueeze(-1) * k.unsqueeze(-2)).flatten(-2)
+
+    def _step_core(
+        self,
+        T_state: torch.Tensor,  # [B, H, d_addr, dv]
+        q_addr: torch.Tensor,   # [B, H, d_addr]
+        p_addr: torch.Tensor,   # [B, H, d_addr]
+        v: torch.Tensor,        # [B, H, dv]
+        beta: torch.Tensor,     # [B, H, 1] in (0, 2)
+        alpha: torch.Tensor,    # [B, H, 1, 1] in (0, 1)
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        T_dec = alpha * T_state
+        # Read current value at (c_t, k_t): [B, H, 1, d_addr] @ [B, H, d_addr, dv] -> [B, H, dv]
+        pT = torch.matmul(p_addr.unsqueeze(-2), T_dec).squeeze(-2)
+        delta = v - pT
+        # Order-3 Generalized Householder Delta write: T_new = T_dec + (beta * p) outer delta
+        T_new = T_dec + torch.matmul((beta * p_addr).unsqueeze(-1), delta.unsqueeze(-2))
+        # 3D -> 2D -> 1D projection readout at (q_c, q_k)
+        y = torch.matmul(q_addr.unsqueeze(-2), T_new).squeeze(-2)
+        return y, T_new
+
+    def step(self, x_t: torch.Tensor, state: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        B = x_t.shape[0]
+        h = self.norm(x_t.float())
+        qc = F.normalize(F.silu(self.proj_qc(h)).view(B, self.n_heads, self.d_c), dim=-1, eps=1e-6)
+        qk = F.normalize(F.silu(self.proj_qk(h)).view(B, self.n_heads, self.d_k), dim=-1, eps=1e-6)
+        kc = F.normalize(F.silu(self.proj_kc(h)).view(B, self.n_heads, self.d_c), dim=-1, eps=1e-6)
+        kk = F.normalize(F.silu(self.proj_kk(h)).view(B, self.n_heads, self.d_k), dim=-1, eps=1e-6)
+        q_addr = self._kron_addr(qc, qk)
+        p_addr = self._kron_addr(kc, kk)
+        v = F.silu(self.proj_v(h)).view(B, self.n_heads, self.dv)
+        beta = 2.0 * torch.sigmoid(self.proj_beta(h)).unsqueeze(-1)
+        alpha = torch.sigmoid(self.proj_decay(h)).view(B, self.n_heads, 1, 1)
+        g = F.silu(self.proj_gate(h)).view(B, self.n_heads, self.dv)
+
+        y, new_state = self._step_core(state, q_addr, p_addr, v, beta, alpha)
+        out = self.out_proj((self.head_norm(y) * g).reshape(B, self.mem_dim))
+        return x_t.float() + out, new_state
+
+    def forward(
+        self,
+        x_seq: torch.Tensor,
+        keep: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            B, T, _ = x_seq.shape
+            h = self.norm(x_seq.float())
+            qc_all = F.normalize(F.silu(self.proj_qc(h)).view(B, T, self.n_heads, self.d_c), dim=-1, eps=1e-6)
+            qk_all = F.normalize(F.silu(self.proj_qk(h)).view(B, T, self.n_heads, self.d_k), dim=-1, eps=1e-6)
+            kc_all = F.normalize(F.silu(self.proj_kc(h)).view(B, T, self.n_heads, self.d_c), dim=-1, eps=1e-6)
+            kk_all = F.normalize(F.silu(self.proj_kk(h)).view(B, T, self.n_heads, self.d_k), dim=-1, eps=1e-6)
+            q_all = self._kron_addr(qc_all, qk_all)
+            p_all = self._kron_addr(kc_all, kk_all)
+            v_all = F.silu(self.proj_v(h)).view(B, T, self.n_heads, self.dv)
+            b_all = 2.0 * torch.sigmoid(self.proj_beta(h)).unsqueeze(-1)
+            a_all = torch.sigmoid(self.proj_decay(h)).view(B, T, self.n_heads, 1, 1)
+            g_all = F.silu(self.proj_gate(h)).view(B, T, self.n_heads, self.dv)
+
+            T_st = self.init_state(B, x_seq.device)
+            ys = []
+            for t in range(T):
+                y_t, T_new = self._step_core(T_st, q_all[:, t], p_all[:, t], v_all[:, t], b_all[:, t], a_all[:, t])
+                if keep is not None:
+                    m = keep[:, t].view(B, 1, 1, 1).float()
+                    T_st = m * T_new + (1.0 - m) * T_st
+                else:
+                    T_st = T_new
+                ys.append(y_t)
+            y_seq = torch.stack(ys, dim=1)
+            out = self.out_proj((self.head_norm(y_seq) * g_all).reshape(B, T, self.mem_dim))
+            return x_seq.float() + out
+
+
+class HouseholderTensor3DMemory(nn.Module):
+    """Drop-in replacement for SaryuEpisodeMemory using Order-3 Householder Tensor states."""
+
+    def __init__(
+        self,
+        latent_dim: int = 256,
+        action_dim: int = 7,
+        mem_dim: int = 256,
+        n_layers: int = 2,
+        n_heads: int = 8,
+        d_c: int = 4,
+        d_k: int = 8,
+    ) -> None:
+        super().__init__()
+        self.mem_dim = mem_dim
+        self.in_proj = nn.Sequential(
+            nn.Linear(latent_dim + action_dim, mem_dim),
+            _RMSNorm(mem_dim),
+        )
+        self.layers = nn.ModuleList([
+            HouseholderTensor3DLayer(mem_dim=mem_dim, n_heads=n_heads, d_c=d_c, d_k=d_k)
+            for _ in range(n_layers)
+        ])
+
+    def init_state(self, batch_size: int, device: torch.device) -> list[torch.Tensor]:
+        return [layer.init_state(batch_size, device) for layer in self.layers]
+
+    def step(
+        self,
+        z_t: torch.Tensor,
+        a_prev: torch.Tensor,
+        state: list[torch.Tensor],
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        x = self.in_proj(torch.cat([z_t.float(), a_prev.float()], dim=-1))
+        new_states = []
+        for layer, st in zip(self.layers, state):
+            x, nst = layer.step(x, st)
+            new_states.append(nst)
+        return x, new_states
+
+    def forward(
+        self,
+        z_seq: torch.Tensor,
+        a_prev_seq: torch.Tensor,
+        keep: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            x = self.in_proj(torch.cat([z_seq.float(), a_prev_seq.float()], dim=-1))
+            for layer in self.layers:
+                x = layer(x, keep=keep)
+            return x
+
+
 __all__ = [
     "ComplexHouseholderMatrixLayer",
     "ComplexHouseholderMatrixMemory",
@@ -739,6 +914,8 @@ __all__ = [
     "ComplexPhaseHouseholderMemory",
     "HouseholderMatrixLayer",
     "HouseholderMatrixMemory",
+    "HouseholderTensor3DLayer",
+    "HouseholderTensor3DMemory",
     "RotaryHouseholderMatrixLayer",
     "RotaryHouseholderMatrixMemory",
 ]

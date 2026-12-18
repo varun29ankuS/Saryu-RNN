@@ -327,6 +327,14 @@ visuomotor robot control on all four **LIBERO** 3D MuJoCo manipulation suites (`
 - **In progress (Stage 7):** Code in `robotics/saryu_jepa/` now supports `160×160` native rendering,
   GroupNorm `ResNet-34` (`202` spatial tokens), CNN-only `fp16` autocast, and `SADLSupplyDemandLoss`
   pre-projector collapse guard (`tests/test_saryu_e2e_flow.py`, `tests/test_saryu_jepa.py`).
+- **Dual-Stream Transport + Association (`evidence/dual_transport_verify.py`):** On joint
+  non-abelian $S_3$ (12 steps, order-sensitive) + static fact recall (48-way, 2 seeds), separating
+  pure orthogonal Householder transport (`g = 0`, zero additive write) in parallel with 2D Matrix
+  memory (`33.5k` params) reaches **99.8% joint** (`99.9%` $S_3$, `99.9%` facts, **100.0%** exact
+  on reversed non-commuting pairs) vs. parameter-larger `Matrix2D` (`25.4%` joint, `0.2%` reversed
+  pairs) and `GRU` (`7.4%` joint, `0.0%` reversed pairs)
+  ([`evidence/results/dual_transport_verify.txt`](evidence/results/dual_transport_verify.txt)).
+  Embodied LIBERO-10 comparison against `Matrix2D`-only is queued next.
 
 ## Quickstart
 

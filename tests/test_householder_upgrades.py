@@ -9,6 +9,7 @@ from robotics.saryu_jepa.householder_plus import (
     ComplexPhaseHouseholderLayer,
     ComplexPhaseHouseholderMemory,
     HouseholderMatrixMemory,
+    HouseholderTensor3DMemory,
 )
 
 
@@ -92,3 +93,25 @@ def test_complex_householder_matrix_memory_train_equals_step():
 
     max_err = (y_par - y_seq).abs().max().item()
     assert max_err < 1e-4, f"ComplexHouseholderMatrix train!=step max_err={max_err}"
+
+
+def test_householder_tensor3d_memory_train_equals_step():
+    torch.manual_seed(4)
+    mem = HouseholderTensor3DMemory(latent_dim=32, action_dim=7, mem_dim=64, n_layers=2, n_heads=4, d_c=4, d_k=8)
+    mem.eval()
+    B, T = 2, 17
+    z = torch.randn(B, T, 32)
+    a = torch.randn(B, T, 7)
+
+    with torch.no_grad():
+        y_par = mem(z, a)
+        st = mem.init_state(B, z.device)
+        ys = []
+        for t in range(T):
+            yt, st = mem.step(z[:, t], a[:, t], st)
+            ys.append(yt)
+        y_seq = torch.stack(ys, dim=1)
+
+    max_err = (y_par - y_seq).abs().max().item()
+    assert max_err < 1e-4, f"HouseholderTensor3D train!=step max_err={max_err}"
+
