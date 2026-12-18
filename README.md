@@ -144,8 +144,10 @@ sweep the sigmoid solved 0 of 16 state-tracking runs and the cosine form 9 of 16
 use the whole range, which an earlier version of this section claimed: β sits at a pure reflection
 in every layer (medians 2.000, 1.998, 1.998, 1.988, nothing anywhere near the singular β = 1), and
 the learned input dependence varies β close to 2 rather than across the range. What does change with
-depth is the gate — retention `1/g` runs 11–17 tokens in the first two layers and reaches 86 and 132
-in layer 2 ([`results/trained_geometry.txt`](evidence/results/trained_geometry.txt)).
+depth is the gate. Read from the gate biases alone, retention `1/g` runs 11–17 tokens in the first
+two layers and reaches 86 and 132 in layer 2
+([`results/trained_geometry.txt`](evidence/results/trained_geometry.txt)); measured on real text it is
+about 5× shorter, from 2–3 tokens up to 94 ([`CLAIMS.md`](evidence/CLAIMS.md) #16).
 
 **A convex, scalar gate.** Each transform has spectral norm at most one and the write is a convex
 mix, so the state is bounded by its inputs for every sequence (a one-line proof in the paper). The
@@ -203,8 +205,8 @@ character-level enwik8, so each design question is settled in hours before anyth
 Predictions are committed before a run and reported whichever way they come out; the same-order
 control in [`evidence/same_order.py`](evidence/same_order.py) is recorded as falsified, because one
 of its 28 scored failures missed the registered tolerance, and it says so.
-[`evidence/CLAIMS.md`](evidence/CLAIMS.md) is the ledger of every claim this project has made — 22
-so far, 13 of them retracted — with what caught each one. A test that decided nothing is recorded as
+[`evidence/CLAIMS.md`](evidence/CLAIMS.md) is the ledger of every claim this project has made — 42
+so far, most of them retracted or corrected — with what caught each one. A test that decided nothing is recorded as
 void rather than negative, so it is not later miscounted as evidence.
 
 ## Results (character-level enwik8)
@@ -363,7 +365,7 @@ evidence/               the small experiments behind each design choice, with th
   verify_paperB.py        recomputes every derived number in paper B from the group definitions
   baseline_transformer.py a matched transformer on the recall task: the control 170 runs lacked
   cell_shootout.py        matrix-with-contraction vs wide-vector-with-unbinding, at equal state
-  CLAIMS.md               every claim made here, 13 of 22 retracted, and what caught each
+  CLAIMS.md               every claim made here (42), most retracted or corrected, and what caught each
 experimental/memory/    the matrix-memory extension (see its README)
 robotics/saryu_jepa/    Saryu-E2E-Matrix-Flow LIBERO policy, 2D Householder memory, SIGReg + SADL losses
 paper/main.pdf          report A: the architecture, the kernel, the trained models
