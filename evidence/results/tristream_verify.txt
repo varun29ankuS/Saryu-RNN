@@ -1,0 +1,10 @@
+=== 1. 3-Seed Replication + Dead-Integrator Control + Gradient Conflict (800 steps) ===
+  Dual-Stream (2 streams)    | params= 31749 | S3= 52.7% [38.5, 100.0, 19.5] | fact=100.0% | R^2= 98.6% | grad_cos(PureHH)=-0.026
+  Tri-Stream (DEAD alpha=0)  | params= 31977 | S3= 50.4% [34.4, 16.8, 100.0] | fact=100.0% | R^2= 99.0% | grad_cos(PureHH)=-0.022
+  Tri-Stream (LIVE integ.)   | params= 31977 | S3= 99.6% [98.8, 100.0, 100.0] | fact= 99.9% | R^2= 98.0% | grad_cos(PureHH)=-0.017
+
+=== 2. Tri-Stream (LIVE) Zero-Retraining Length Extrapolation (3 seeds, T_ops=12 -> 96) ===
+  T_ops=12 (1x) | S3= 99.5% | fact=100.0% | cont R^2= 97.8%
+  T_ops=24 (2x) | S3= 99.6% | fact= 99.8% | cont R^2= 90.2%
+  T_ops=48 (4x) | S3= 98.7% | fact= 99.9% | cont R^2= 65.1%
+  T_ops=96 (8x) | S3= 96.6% | fact= 99.7% | cont R^2= 36.6%
