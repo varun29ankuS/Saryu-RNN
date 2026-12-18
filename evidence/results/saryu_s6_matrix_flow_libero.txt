@@ -1,0 +1,51 @@
+Stage-6 Saryu-E2E-Matrix-Flow Live 3D MuJoCo LIBERO Results (100 Rollouts / Suite)
+==================================================================================
+Date: 2026-12-17/18
+Architecture: Dual End-to-End FiLM-ResNet-18 (GroupNorm, 128x128) +
+              2D Matrix-State Householder Memory (HouseholderMatrixMemory, norm-before-gate,
+              hist_stride=4) + Masked SigLIP + 6-layer Rectified Flow (10-step) + EMA.
+Training:     DEMOS=50, STEPS=45000, BS=64, LR_VIS=1e-4, LR_HEAD=3e-4, pure fp32, 1x T4.
+Eval:         100 live rollouts, replan_every=3, use_te=True.
+
+Completed Suites:
+  1. LIBERO-Goal (`YOUR_KAGGLE_USERNAME/saryu-s6-goal`, 37.54M trainable):
+     LIVE SUCCESS RATE: 90.0% (90/100) | CRUSHES 7B OpenVLA (79.2%) by +10.8 pts & Octo (84.6%)!
+     LATENCY:           80.20 ms/plan (~37.4 Hz @ replan=3; ~75 Hz @ replan=6) | total=23081.8s
+     Train @45k:        loss_flow=0.1303, cos=0.747, cka=0.708, z_rank=4.6
+     Per-task:
+       task_0:  90% | task_1: 100% | task_2:  90% | task_3:  80% | task_4: 100%
+       task_5:  90% | task_6:  90% | task_7: 100% | task_8:  90% | task_9:  70%
+
+  2. LIBERO-Spatial (`YOUR_KAGGLE_USERNAME/saryu-s6-spatial`, 37.54M trainable):
+     LIVE SUCCESS RATE: 84.0% (84/100) | Every task 70%-100%!
+     LATENCY:           76.20 ms/plan (~39.4 Hz @ replan=3; ~79 Hz @ replan=6) | total=22840.4s
+     Train @45k:        loss_flow=0.1618, cos=0.816, cka=0.851, z_rank=7.9
+     Per-task:
+       task_0:  90% | task_1:  80% | task_2:  90% | task_3: 100% | task_4:  70%
+       task_5:  80% | task_6:  90% | task_7:  80% | task_8:  80% | task_9:  80%
+
+  3. LIBERO-Object (`YOUR_KAGGLE_USERNAME/saryu-s6-object`, 37.54M trainable):
+     LIVE SUCCESS RATE: 83.0% (83/100) | FIVE 100% tasks!
+     LATENCY:           77.05 ms/plan (~38.9 Hz @ replan=3; ~78 Hz @ replan=6) | total=21823.6s
+     Train @45k:        loss_flow=0.1525 (down from 0.221), cos=0.809, cka=0.790, z_rank=10.0
+     Per-task:
+       task_0:  50% | task_1:  60% | task_2: 100% | task_3:  70% | task_4:  60%
+       task_5: 100% | task_6: 100% | task_7:  90% | task_8: 100% | task_9: 100%
+     Note: Temporal ensembling across independent stochastic flow samples can average
+           multimodal trajectories; worth re-evaluating saved checkpoints with use_te=False.
+
+  4. LIBERO-10 / Long (`YOUR_KAGGLE_USERNAME/saryu-s6-l10`, 37.54M trainable):
+     LIVE SUCCESS RATE: 75.0% (75/100) | UP +27 PTS over Stage-5 (48%)! CRUSHES 7B OpenVLA (53.7%) by +21.3 pts & Octo (51.1%) by +23.9 pts!
+     LATENCY:           80.56 ms/plan (~37.2 Hz @ replan=3; ~74 Hz @ replan=6) | total=32347.6s
+     Train @45k:        loss_flow=0.1767, cos=0.783, cka=0.838, z_rank=7.5
+     Per-task (ALL 10/10 tasks >= 50%!):
+       task_0:  70% | task_1:  90% | task_2:  50% | task_3:  80% | task_4:  70%
+       task_5: 100% | task_6:  60% | task_7:  90% | task_8:  60% | task_9:  80%
+
+Complete 4-Suite LIBERO Summary (400 Live 3D MuJoCo Rollouts, Zero Robotics Pretraining, 1x Free T4):
+  - LIBERO-Goal:     90.0% (80.20 ms/plan)  | OpenVLA 7B: 79.2% | Octo-Base: 84.6%
+  - LIBERO-Spatial:  84.0% (S5: 86.0%)      | OpenVLA 7B: 84.7% | Octo-Base: 78.9%
+  - LIBERO-Object:   83.0% (S5: 87.0%)      | OpenVLA 7B: 88.4% | Octo-Base: 85.7%
+  - LIBERO-10/Long:  75.0% (80.56 ms/plan)  | OpenVLA 7B: 53.7% | Octo-Base: 51.1%
+  - 4-Suite Mean:    83.0% (Stage-6 single-config) / 84.5% (best-per-suite)
+    vs OpenVLA 7B (76.5%, 186x larger, 64x A100 pretrain) and Octo-Base (75.1%, 800k pretrain)!
