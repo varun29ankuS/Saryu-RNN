@@ -1,0 +1,15 @@
+=== Test A: Zero-Retraining Length Extrapolation (Train T_ops=12 -> Eval T_ops=12, 24, 48, 96; 2 seeds) ===
+  Matched Matrix2D (params=38004):
+    T_ops=12 (1x) | joint= 24.2% | S3= 24.2% | fact=100.0%
+    T_ops=24 (2x) | joint= 24.2% | S3= 24.2% | fact=100.0%
+    T_ops=48 (4x) | joint= 26.3% | S3= 26.3% | fact=100.0%
+    T_ops=96 (8x) | joint= 23.2% | S3= 23.3% | fact= 99.8%
+  Saryu Dual-Stream (params=33492):
+    T_ops=12 (1x) | joint= 99.9% | S3= 99.9% | fact=100.0%
+    T_ops=24 (2x) | joint= 99.3% | S3= 99.7% | fact= 99.6%
+    T_ops=48 (4x) | joint= 98.5% | S3= 98.6% | fact= 99.9%
+    T_ops=96 (8x) | joint= 96.4% | S3= 96.5% | fact= 99.9%
+
+=== Test B: Randomly Interleaved Facts + S_3 Ops (No Phase Boundary, 2 seeds x 800 steps) ===
+  Matched Matrix2D       | params= 38004 | joint= 17.7% [18.6, 16.8] | S3= 17.7% | fact=100.0% | 169.7s/seed
+  Saryu Dual-Stream      | params= 33492 | joint=100.0% [100.0, 100.0] | S3=100.0% | fact=100.0% | 210.6s/seed
