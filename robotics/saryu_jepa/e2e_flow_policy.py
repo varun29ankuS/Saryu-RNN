@@ -89,15 +89,23 @@ class _GNResBlock(nn.Module):
 
 
 class FiLMResNet18Encoder(nn.Module):
-    """End-to-end fine-tuned GroupNorm ResNet-18 with FiLM language conditioning.
+    """End-to-end fine-tuned GroupNorm ResNet (18 or 34) with FiLM language conditioning.
 
-    At 128x128 input:
-      - layer3 output: [B, 256, 8, 8] -> 64 crisp spatial tokens (16x16 px receptive cells)
-      - layer4 output: [B, 512, 4, 4] -> global pooled token [B, 1, 256]
+    At 128x128 input -> 8x8 = 64 spatial tokens + 1 global = 65 tokens/cam.
+    At 160x160 input -> 10x10 = 100 spatial tokens + 1 global = 101 tokens/cam.
     """
 
-    def __init__(self, text_dim: int = 768, out_dim: int = 256, pretrained: bool = True) -> None:
+    def __init__(
+        self,
+        text_dim: int = 768,
+        out_dim: int = 256,
+        pretrained: bool = True,
+        backbone: str = "resnet18",
+        img_size: int = 128,
+    ) -> None:
         super().__init__()
+        self.backbone = backbone
+        self.img_size = int(img_size)
         use_timm = pretrained
         if not use_timm:
             try:
@@ -109,24 +117,31 @@ class FiLMResNet18Encoder(nn.Module):
         if use_timm:
             import timm
 
-            net = timm.create_model("resnet18", pretrained=pretrained)
+            net = timm.create_model(backbone, pretrained=pretrained)
             replace_bn_with_gn(net, max_groups=16)
             self.stem = nn.Sequential(net.conv1, net.bn1, net.act1, net.maxpool)
-            self.layer1 = net.layer1  # 64, 32x32
-            self.layer2 = net.layer2  # 128, 16x16
-            self.layer3 = net.layer3  # 256, 8x8
-            self.layer4 = net.layer4  # 512, 4x4
+            self.layer1 = net.layer1  # 64, H/4
+            self.layer2 = net.layer2  # 128, H/8
+            self.layer3 = net.layer3  # 256, H/16
+            self.layer4 = net.layer4  # 512, H/32
         else:
+            depths = (3, 4, 6, 3) if backbone == "resnet34" else (2, 2, 2, 2)
             self.stem = nn.Sequential(
                 nn.Conv2d(3, 64, 7, stride=2, padding=3, bias=False),
                 nn.GroupNorm(16, 64),
                 nn.ReLU(inplace=True),
                 nn.MaxPool2d(3, stride=2, padding=1),
             )
-            self.layer1 = nn.Sequential(_GNResBlock(64, 64), _GNResBlock(64, 64))
-            self.layer2 = nn.Sequential(_GNResBlock(64, 128, stride=2), _GNResBlock(128, 128))
-            self.layer3 = nn.Sequential(_GNResBlock(128, 256, stride=2), _GNResBlock(256, 256))
-            self.layer4 = nn.Sequential(_GNResBlock(256, 512, stride=2), _GNResBlock(512, 512))
+            self.layer1 = nn.Sequential(*[_GNResBlock(64, 64) for _ in range(depths[0])])
+            self.layer2 = nn.Sequential(
+                _GNResBlock(64, 128, stride=2), *[_GNResBlock(128, 128) for _ in range(depths[1] - 1)]
+            )
+            self.layer3 = nn.Sequential(
+                _GNResBlock(128, 256, stride=2), *[_GNResBlock(256, 256) for _ in range(depths[2] - 1)]
+            )
+            self.layer4 = nn.Sequential(
+                _GNResBlock(256, 512, stride=2), *[_GNResBlock(512, 512) for _ in range(depths[3] - 1)]
+            )
 
         self.film2 = FiLM2d(text_dim, 128)
         self.film3 = FiLM2d(text_dim, 256)
@@ -139,23 +154,23 @@ class FiLMResNet18Encoder(nn.Module):
         self.register_buffer("img_std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
 
     def forward(self, img: torch.Tensor, text_emb: torch.Tensor) -> torch.Tensor:
-        """img: [B, 3, 128, 128] in [0, 1] or uint8 -> tokens [B, 65, out_dim]."""
+        """img: [B, 3, H, W] in [0, 1] or uint8 -> tokens [B, (S/16)^2 + 1, out_dim]."""
         x = img.float()
         if x.max() > 1.5:
             x = x / 255.0
-        if x.shape[-2:] != (128, 128):
-            x = F.interpolate(x, size=(128, 128), mode="bilinear", align_corners=False)
+        if x.shape[-2:] != (self.img_size, self.img_size):
+            x = F.interpolate(x, size=(self.img_size, self.img_size), mode="bilinear", align_corners=False)
         x = (x - self.img_mean) / self.img_std
 
         x = self.stem(x)
         x = self.layer1(x)
         x = self.film2(self.layer2(x), text_emb)
-        f3 = self.film3(self.layer3(x), text_emb)          # [B, 256, 8, 8]
-        f4 = self.film4(self.layer4(f3), text_emb)         # [B, 512, 4, 4]
+        f3 = self.film3(self.layer3(x), text_emb)          # [B, 256, S/16, S/16]
+        f4 = self.film4(self.layer4(f3), text_emb)         # [B, 512, S/32, S/32]
 
-        spatial = f3.flatten(2).transpose(1, 2)            # [B, 64, 256]
+        spatial = f3.flatten(2).transpose(1, 2)            # [B, (S/16)^2, 256]
         glob = f4.mean(dim=(-2, -1)).unsqueeze(1)          # [B, 1, 512]
-        return torch.cat([self.tok_proj(spatial), self.glob_proj(glob)], dim=1)  # [B, 65, out_dim]
+        return torch.cat([self.tok_proj(spatial), self.glob_proj(glob)], dim=1)
 
 
 class SaryuE2EFlowJEPA(nn.Module):
@@ -176,6 +191,8 @@ class SaryuE2EFlowJEPA(nn.Module):
         mem_heads: int = 8,
         mem_chunk: int = 8,
         pretrained_vision: bool = True,
+        vision_backbone: str = "resnet18",
+        img_size: int = 128,
         w_lex: Optional[torch.Tensor] = None,
         u_act: Optional[torch.Tensor] = None,
     ) -> None:
@@ -184,11 +201,20 @@ class SaryuE2EFlowJEPA(nn.Module):
         self.chunk_steps = chunk_steps
         self.d_model = d_model
         self.mem_type = mem_type
+        self.vision_backbone = vision_backbone
+        self.img_size = int(img_size)
 
-        # 1. Separate end-to-end fine-tuned FiLM-ResNet-18 encoders for room & wrist cameras
-        self.cam_av = FiLMResNet18Encoder(text_dim=text_dim, out_dim=d_model, pretrained=pretrained_vision)
-        self.cam_wr = FiLMResNet18Encoder(text_dim=text_dim, out_dim=d_model, pretrained=pretrained_vision)
-        self.vis_pos = nn.Parameter(torch.randn(1, 130, d_model) * 0.02)
+        # 1. Separate end-to-end fine-tuned FiLM-ResNet encoders for room & wrist cameras
+        self.cam_av = FiLMResNet18Encoder(
+            text_dim=text_dim, out_dim=d_model, pretrained=pretrained_vision,
+            backbone=vision_backbone, img_size=self.img_size,
+        )
+        self.cam_wr = FiLMResNet18Encoder(
+            text_dim=text_dim, out_dim=d_model, pretrained=pretrained_vision,
+            backbone=vision_backbone, img_size=self.img_size,
+        )
+        n_vis_tokens = 2 * ((self.img_size // 16) ** 2 + 1)
+        self.vis_pos = nn.Parameter(torch.randn(1, n_vis_tokens, d_model) * 0.02)
 
         # 2. Compact episode-stream encoder (frozen DINOv3 pooled 768 + proprio 8 -> z_t)
         self.state_in = nn.Sequential(
@@ -292,19 +318,27 @@ class SaryuE2EFlowJEPA(nn.Module):
             {"params": head_params, "lr": lr_head},
         ]
 
-    def encode_compact(self, pooled_vis: torch.Tensor, proprio: torch.Tensor) -> torch.Tensor:
+    def encode_compact_with_pre(
+        self, pooled_vis: torch.Tensor, proprio: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         h = self.state_in(torch.cat([pooled_vis.float(), proprio.float()], dim=-1))
-        return self.projector(h)
+        return h, self.projector(h)
+
+    def encode_compact(self, pooled_vis: torch.Tensor, proprio: torch.Tensor) -> torch.Tensor:
+        return self.encode_compact_with_pre(pooled_vis, proprio)[1]
 
     def encode_live_vision(
         self,
         av_img: torch.Tensor,
         wr_img: torch.Tensor,
         txt_pool: torch.Tensor,
+        cnn_fp16: bool = False,
     ) -> torch.Tensor:
-        t_av = self.cam_av(av_img, txt_pool.float())  # [B, 65, D]
-        t_wr = self.cam_wr(wr_img, txt_pool.float())  # [B, 65, D]
-        return torch.cat([t_av, t_wr], dim=1) + self.vis_pos  # [B, 130, D]
+        use_amp = cnn_fp16 and av_img.is_cuda
+        with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+            t_av = self.cam_av(av_img, txt_pool.float())
+            t_wr = self.cam_wr(wr_img, txt_pool.float())
+        return torch.cat([t_av.float(), t_wr.float()], dim=1) + self.vis_pos
 
     def build_context(
         self,

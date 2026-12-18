@@ -49,3 +49,24 @@ Complete 4-Suite LIBERO Summary (400 Live 3D MuJoCo Rollouts, Zero Robotics Pret
   - LIBERO-10/Long:  75.0% (80.56 ms/plan)  | OpenVLA 7B: 53.7% | Octo-Base: 51.1%
   - 4-Suite Mean:    83.0% (Stage-6 single-config) / 84.5% (best-per-suite)
     vs OpenVLA 7B (76.5%, 186x larger, 64x A100 pretrain) and Octo-Base (75.1%, 800k pretrain)!
+
+Zero-Retraining Inference Ablation (use_te=False, replan_every=6, flow_steps=10, same saved Stage-6 checkpoints):
+  1. LIBERO-Goal    (`YOUR_KAGGLE_USERNAME/saryu-s6-eval-goal`):
+     90.0% (90/100) | 75.23 ms/plan (79.8 Hz eff.) | 2.13x faster, ZERO accuracy loss, all tasks >= 80%!
+     Per-task: t0:80 t1:100 t2:100 t3:80 t4:90 t5:90 t6:90 t7:100 t8:90 t9:80
+  2. LIBERO-Spatial (`YOUR_KAGGLE_USERNAME/saryu-s6-eval-spatial`):
+     85.0% (85/100) | 74.78 ms/plan (80.2 Hz eff.) | +1.0 pt & 2.04x faster; beats 7B OpenVLA (84.7%)!
+     Per-task: t0:100 t1:90 t2:90 t3:100 t4:60 t5:100 t6:80 t7:70 t8:90 t9:70
+  3. LIBERO-Object  (`YOUR_KAGGLE_USERNAME/saryu-s6-eval-object`):
+     82.0% (82/100) | 81.01 ms/plan (74.1 Hz eff.) | -1.0 pt & 1.90x faster.
+     Per-task: t0:30 t1:70 t2:90 t3:80 t4:80 t5:90 t6:100 t7:90 t8:100 t9:90
+  4. LIBERO-10/Long (`YOUR_KAGGLE_USERNAME/saryu-s6-eval-l10`):
+     64.0% (64/100) | 76.41 ms/plan (78.5 Hz eff.) | -11.0 pts vs replan=3+TE (75.0%).
+     Per-task: t0:90 t1:70 t2:50 t3:90 t4:30 t5:90 t6:50 t7:70 t8:30 t9:70
+
+  Ablation Takeaway:
+    - Short-horizon suites (Goal/Spatial/Object): use_te=False, replan=6 matches/beats TE at ~2x speed (74-80 Hz).
+    - Long-horizon LIBERO-10: tighter closed-loop replan=3 + TE is worth +11.0 pts (75.0% vs 64.0%),
+      because 6 open-loop steps compound contact/alignment drift over 520-step tasks.
+    - Remaining gap to 95%+ is vision resolution & backbone capacity (128x128 ResNet-18 -> Stage 7: 160x160 ResNet-34 + SADL).
+

@@ -148,8 +148,9 @@ def load_e2e_libero_suite(
     extractor: Any,
     demos_per_task: int,
     device: torch.device,
+    img_size: int = 128,
 ) -> tuple[list[CachedE2EEpisode], np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    """Cache 128x128 uint8 frames + pre-extracted DINOv3 pooled vectors into RAM."""
+    """Cache img_size x img_size uint8 frames + pre-extracted DINOv3 pooled vectors into RAM."""
     import pandas as pd
     from lerobot.datasets.dataset_metadata import LeRobotDatasetMetadata
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
@@ -175,7 +176,7 @@ def load_e2e_libero_suite(
         eps = sorted(ep_task[ep_task == ti].index.tolist())
         selected_eps.extend(int(e) for e in eps[:demos_per_task])
 
-    print(f"Caching 128x128 uint8 frames + DINOv3 pooled history for {len(selected_eps)} eps ({suite})...", flush=True)
+    print(f"Caching {img_size}x{img_size} uint8 frames + DINOv3 pooled history for {len(selected_eps)} eps ({suite})...", flush=True)
     ds = LeRobotDataset("lerobot/libero", episodes=selected_eps)
 
     by_ep: dict[int, dict[str, list]] = {}
@@ -190,10 +191,10 @@ def load_e2e_libero_suite(
             _, pool = extractor(av_t, wr_t)
         pool_np = pool.to(torch.float16).cpu().numpy()
 
-        av_128 = F.interpolate(av_t.float(), size=(128, 128), mode="bilinear", align_corners=False)
-        wr_128 = F.interpolate(wr_t.float(), size=(128, 128), mode="bilinear", align_corners=False)
-        av_u8 = (av_128.clamp(0.0, 1.0) * 255.0).round().to(torch.uint8).cpu().numpy()
-        wr_u8 = (wr_128.clamp(0.0, 1.0) * 255.0).round().to(torch.uint8).cpu().numpy()
+        av_rs = F.interpolate(av_t.float(), size=(img_size, img_size), mode="bilinear", align_corners=False)
+        wr_rs = F.interpolate(wr_t.float(), size=(img_size, img_size), mode="bilinear", align_corners=False)
+        av_u8 = (av_rs.clamp(0.0, 1.0) * 255.0).round().to(torch.uint8).cpu().numpy()
+        wr_u8 = (wr_rs.clamp(0.0, 1.0) * 255.0).round().to(torch.uint8).cpu().numpy()
 
         for k, (ep_id, ti, st_np, ac_np) in enumerate(buf_meta):
             if ep_id not in by_ep:
@@ -388,6 +389,7 @@ def eval_e2e_mujoco(
     max_steps: int = 520,
     use_te: bool = True,
     seed: int = 1000,
+    img_size: int = 128,
 ) -> dict[str, Any]:
     from libero.libero import benchmark, get_libero_path
     from libero.libero.envs import OffScreenRenderEnv
@@ -402,7 +404,7 @@ def eval_e2e_mujoco(
         task = ts.get_task(tid)
         bddl = os.path.join(get_libero_path("bddl_files"), task.problem_folder, task.bddl_file)
         init_states = ts.get_task_init_states(tid)
-        env = OffScreenRenderEnv(bddl_file_name=bddl, camera_heights=128, camera_widths=128)
+        env = OffScreenRenderEnv(bddl_file_name=bddl, camera_heights=img_size, camera_widths=img_size)
         env.seed(seed)
         e_pool, e_seq, e_mask = siglip.encode([task.language.strip()])
         e_pool, e_seq, e_mask = e_pool.to(device), e_seq.to(device), e_mask.to(device)
@@ -488,11 +490,17 @@ def eval_e2e_mujoco(
         per_task[f"task_{tid}"] = round(task_ok / n_episodes, 3)
         print(f"  [eval {suite}] task {tid}: {task_ok}/{n_episodes}", flush=True)
 
+    mean_lat = round(float(np.mean(latencies_ms)), 3) if latencies_ms else 0.0
+    eff_hz = round((1000.0 / mean_lat) * replan_every, 1) if mean_lat > 0 else 0.0
     return {
         "suite": suite,
         "success_rate": round(total_ok / max(1, total_n), 4),
         "episodes_ok": f"{total_ok}/{total_n}",
-        "mean_latency_ms": round(float(np.mean(latencies_ms)), 3) if latencies_ms else 0.0,
+        "mean_latency_ms": mean_lat,
+        "effective_hz": eff_hz,
+        "replan_every": replan_every,
+        "use_te": use_te,
+        "flow_steps": flow_steps,
         "per_task": per_task,
     }
 
@@ -502,10 +510,15 @@ def main() -> None:
     setup_hf_token()
     from robotics.saryu_jepa.e2e_flow_policy import ModelEMA, SaryuE2EFlowJEPA
     from robotics.saryu_jepa.flow_policy import DINOv3PatchExtractor
-    from robotics.saryu_jepa.losses import SIGReg, effective_rank, tangent_hybrid_loss
+    from robotics.saryu_jepa.losses import SADLSupplyDemandLoss, SIGReg, effective_rank, tangent_hybrid_loss
 
     suite = os.environ.get("SUITE", "libero_10")
     mem_type = os.environ.get("MEM_TYPE", "matrix_householder")
+    vision_backbone = os.environ.get("VISION_BACKBONE", "resnet18")
+    img_size = int(os.environ.get("IMG_SIZE", "128"))
+    sadl_weight = float(os.environ.get("SADL_WEIGHT", "0.0"))
+    cnn_fp16 = os.environ.get("CNN_FP16", "0").strip().lower() in ("1", "true", "yes")
+    use_te = os.environ.get("USE_TE", "1").strip().lower() in ("1", "true", "yes")
     demos = int(os.environ.get("DEMOS", "50"))
     steps = int(os.environ.get("STEPS", "45000"))
     bs = int(os.environ.get("BS", "64"))
@@ -527,7 +540,7 @@ def main() -> None:
     t_all = time.time()
     extractor = DINOv3PatchExtractor(pretrained=True, img_size=128).to(device).eval()
     episodes, st_mean, st_std, ac_mean, ac_std, all_tasks = load_e2e_libero_suite(
-        suite, extractor, demos, device
+        suite, extractor, demos, device, img_size=img_size
     )
     extractor.to("cpu")
     if device.type == "cuda":
@@ -547,14 +560,22 @@ def main() -> None:
         hist_vis_dim=768, proprio_dim=8, text_dim=768, action_dim=7, chunk_steps=10,
         d_model=256, n_flow_layers=n_flow_layers, n_heads=8, mem_type=mem_type,
         mem_layers=2, mem_heads=8, mem_chunk=8, pretrained_vision=True,
+        vision_backbone=vision_backbone, img_size=img_size,
         w_lex=w_lex, u_act=u_act,
     ).to(device)
     ema = ModelEMA(model, decay=0.999)
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"Model: SaryuE2EFlowJEPA(mem_type={mem_type}) | {n_train/1e6:.2f}M trainable | device={device}", flush=True)
+    print(
+        f"Model: SaryuE2EFlowJEPA(mem={mem_type}, vis={vision_backbone}@{img_size}, "
+        f"flow={n_flow_layers}L, sadl={sadl_weight}, cnn_fp16={cnn_fp16}, use_te={use_te}, replan={replan_every}) "
+        f"| {n_train/1e6:.2f}M trainable | device={device}",
+        flush=True,
+    )
 
     sigreg = SIGReg(num_proj=512, knots=17, weight=0.05).to(device)
+    sadl = SADLSupplyDemandLoss(weight=sadl_weight).to(device) if sadl_weight > 0.0 else None
     opt = torch.optim.AdamW(model.vision_param_groups(lr_vis, lr_head), weight_decay=1e-4)
+    scaler = torch.amp.GradScaler("cuda", enabled=(cnn_fp16 and device.type == "cuda"))
     base_lrs = [lr_vis, lr_head]
 
     history = []
@@ -588,10 +609,11 @@ def main() -> None:
         txt_seq = batch["txt_seq"].to(device, non_blocking=True).float()
         txt_mask = batch["txt_mask"].to(device, non_blocking=True)
 
-        # Pure fp32 end-to-end training
+        # Pure fp32 policy/memory/flow/JEPA; optional fp16 autocast ONLY on CNN vision stem
         opt.zero_grad(set_to_none=True)
-        z_hist = model.encode_compact(pool_hist, st_hist)
+        h_hist, z_hist = model.encode_compact_with_pre(pool_hist, st_hist)
         b_idx = torch.arange(bs, device=device)
+        h_t = h_hist[b_idx, last_idx]
         z_t = z_hist[b_idx, last_idx]
         st_t = st_hist[b_idx, last_idx]
         z_next = model.encode_compact(pool_next, st_next)
@@ -601,7 +623,7 @@ def main() -> None:
             s_seq = model.memory(z_hist.detach(), aprev_hist, keep=keep)
             s_t = s_seq[b_idx, last_idx]
 
-        # JEPA tangent alignment + SIGReg on episode stream
+        # JEPA tangent alignment + SIGReg + optional SADL pre-projector guard
         dz = z_next - z_t
         m_hat, v_sem = model.tangent_head(z_t, txt_pool, s_t=s_t, detach_state=True)
         t_dict = tangent_hybrid_loss(
@@ -609,14 +631,15 @@ def main() -> None:
             w_cos=1.0, w_l1=1.0, w_norm=0.5, w_cka=0.4, w_pair=0.3,
         )
         loss_reg = sigreg(z_t)
+        loss_sadl = sadl(h_t, z_t) if sadl is not None else torch.zeros((), device=device)
 
-        # End-to-end FiLM-ResNet-18 vision tokens + Masked SigLIP + Rectified Flow
-        vis_tok = model.encode_live_vision(av_img, wr_img, txt_pool)
+        # End-to-end FiLM-ResNet vision tokens + Masked SigLIP + Rectified Flow
+        vis_tok = model.encode_live_vision(av_img, wr_img, txt_pool, cnn_fp16=cnn_fp16)
         ctx, ctx_mask = model.build_context(vis_tok, txt_seq, txt_mask, st_t, s_t, m_hat)
         cond = z_t + m_hat + (s_t if s_t is not None else 0.0)
         loss_flow = model.flow_matching_loss(act_chunk, ctx, ctx_mask, cond)
 
-        loss = loss_flow + 0.15 * t_dict["loss"] + loss_reg
+        loss = loss_flow + 0.15 * t_dict["loss"] + loss_reg + loss_sadl
         if not torch.isfinite(loss):
             bad_steps += 1
             print(f"[WARN step {step+1}] non-finite loss ({loss.item()}); skipping ({bad_steps}/5)", flush=True)
@@ -625,31 +648,48 @@ def main() -> None:
             continue
         bad_steps = 0
 
-        loss.backward()
-        gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        if torch.isfinite(gnorm):
-            opt.step()
-            ema.update(model)
+        if scaler.is_enabled():
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            if torch.isfinite(gnorm):
+                scaler.step(opt)
+                scaler.update()
+                ema.update(model)
+            else:
+                scaler.update()
+                print(f"[WARN step {step+1}] non-finite grad norm; skipping step", flush=True)
         else:
-            print(f"[WARN step {step+1}] non-finite grad norm; skipping step", flush=True)
+            loss.backward()
+            gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            if torch.isfinite(gnorm):
+                opt.step()
+                ema.update(model)
+            else:
+                print(f"[WARN step {step+1}] non-finite grad norm; skipping step", flush=True)
 
         if step == 0 or (step + 1) % 1000 == 0 or step == steps - 1:
             rec = {
                 "step": step + 1,
                 "loss_flow": round(float(loss_flow.item()), 4),
+                "loss_sadl": round(float(loss_sadl.item()), 4),
                 "cos": round(float(t_dict["cos"].item()), 3),
                 "cka": round(float(t_dict["cka"].item()), 3),
                 "z_rank": round(effective_rank(z_t.detach()), 1),
                 "sec": round(time.time() - t0, 1),
             }
             history.append(rec)
-            print(f"[step {step+1:5d}/{steps}] flow={rec['loss_flow']:.4f} "
-                  f"cos={rec['cos']:.3f} cka={rec['cka']:.3f} z_rank={rec['z_rank']:.1f} ({rec['sec']:.1f}s)",
-                  flush=True)
+            print(
+                f"[step {step+1:5d}/{steps}] flow={rec['loss_flow']:.4f} sadl={rec['loss_sadl']:.4f} "
+                f"cos={rec['cos']:.3f} cka={rec['cka']:.3f} z_rank={rec['z_rank']:.1f} ({rec['sec']:.1f}s)",
+                flush=True,
+            )
 
     ckpt_path = out_dir / f"saryu_e2e_flow_{mem_type}.pt"
     torch.save({
-        "mem_type": mem_type, "suite": suite, "ema_state": ema.shadow.state_dict(),
+        "mem_type": mem_type, "suite": suite, "vision_backbone": vision_backbone,
+        "img_size": img_size, "n_flow_layers": n_flow_layers,
+        "ema_state": ema.shadow.state_dict(),
         "st_mean": st_mean, "st_std": st_std, "ac_mean": ac_mean, "ac_std": ac_std,
         "w_lex": w_lex, "u_act": u_act, "history": history,
     }, ckpt_path)
@@ -659,10 +699,13 @@ def main() -> None:
     siglip.model.to(device).eval()
     ev = eval_e2e_mujoco(
         ema.shadow, extractor, siglip, suite, st_mean, st_std, ac_mean, ac_std, n_ep,
-        device=device, hist_stride=hist_stride, replan_every=replan_every, flow_steps=10, use_te=True,
+        device=device, hist_stride=hist_stride, replan_every=replan_every,
+        flow_steps=10, use_te=use_te, img_size=img_size,
     )
     res = {
-        "mem_type": mem_type, "suite": suite, "trainable_m": round(n_train / 1e6, 2),
+        "mem_type": mem_type, "suite": suite, "vision_backbone": vision_backbone,
+        "img_size": img_size, "sadl_weight": sadl_weight, "cnn_fp16": cnn_fp16,
+        "trainable_m": round(n_train / 1e6, 2),
         "history": history, "eval": ev, "total_sec": round(time.time() - t_all, 1),
     }
     (out_dir / "results.json").write_text(json.dumps(res, indent=2))

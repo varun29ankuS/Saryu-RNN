@@ -10,6 +10,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from robotics.saryu_jepa import SIGReg, SaryuEpisodeMemory, SaryuJEPA, TangentBundleMorphism
+from robotics.saryu_jepa.losses import SADLSupplyDemandLoss
 from robotics.saryu_jepa.memory import GRUEpisodeMemory
 from robotics.saryu_jepa.mini_libero import SyntheticSigLIP
 from robotics.saryu_jepa.model import VectorObsEncoder
@@ -107,3 +108,24 @@ def test_saryu_jepa_act_step_shapes_and_arms():
         assert z_t.shape == (2, 32)
         assert m_t.shape == (2, 32)
         assert (next_state is not None) == use_mem
+
+
+def test_sadl_catches_constant_offset_collapse():
+    """SADL pre-projector guard must penalize near-constant H while staying small for rich H."""
+    torch.manual_seed(4)
+    sadl = SADLSupplyDemandLoss(weight=1.0)
+    B, D = 128, 32
+
+    # Healthy isotropic pre-projector H and projected Z
+    h_good = torch.randn(B, D)
+    z_good = torch.nn.functional.normalize(h_good, dim=-1) * (D ** 0.5)
+
+    # Constant-offset collapse in H (tiny variance around a constant vector),
+    # even if a post-projector norm blows up the tiny noise to unit-RMS Z!
+    h_col = torch.ones(B, D) * 5.0 + 1e-3 * torch.randn(B, D)
+    z_col = torch.nn.functional.normalize(h_col - h_col.mean(dim=0, keepdim=True), dim=-1) * (D ** 0.5)
+
+    loss_good = sadl(h_good, z_good).item()
+    loss_col = sadl(h_col, z_col).item()
+    assert loss_col > 10.0 * max(loss_good, 1e-6), f"SADL failed to separate collapse: good={loss_good}, col={loss_col}"
+

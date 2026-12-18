@@ -91,6 +91,53 @@ class SIGReg(nn.Module):
         return self.weight * ep_stat
 
 
+class SADLSupplyDemandLoss(nn.Module):
+    """SADL (arXiv:2611.21596) Supply-Demand guard on pre-projector features H.
+
+    Catches silent encoder collapse where H = huge_constant + tiny_whisper gets masked
+    by projector normalization before SIGReg(Z):
+      - Measures normalized excitation F(U) = logdet(I + gamma * Cov(U) / E[||U||^2])
+        including raw mean energy e = E[||U||^2] so a large constant offset lowers F(H)!
+      - Penalizes H whenever supply F(H) falls below demand F(sg(Z)):
+            S(H, sg(Z)) = relu(log((q + eps) / (k + eps)))^2
+    """
+
+    def __init__(self, gamma: float = 10.0, weight: float = 0.05, eps: float = 1e-4) -> None:
+        super().__init__()
+        self.gamma = gamma
+        self.weight = weight
+        self.eps = eps
+
+    def excitation(self, u: torch.Tensor) -> torch.Tensor:
+        """Compute scale-aware excitation F(U) in [0, 1] including raw mean energy."""
+        uf = u.float().reshape(-1, u.shape[-1])
+        n, d = uf.shape
+        if n < 2:
+            return torch.ones((), device=uf.device, dtype=torch.float32)
+        # Raw energy e = E[||u||^2] (INCLUDES mean offset -> penalizes constant-bias collapse!)
+        e = uf.pow(2).sum(dim=-1).mean().clamp_min(1e-6)
+        uc = uf - uf.mean(dim=0, keepdim=True)
+        # Use smaller Gram matrix (N x N if N < D else D x D) for speed & numerical stability
+        if n <= d:
+            gram = (uc @ uc.T) / (n * e)
+            m = n - 1
+        else:
+            gram = (uc.T @ uc) / (n * e)
+            m = d
+        eye = torch.eye(gram.shape[0], device=uf.device, dtype=torch.float32)
+        sign, logdet = torch.linalg.slogdet(eye + self.gamma * gram)
+        # Normalize by theoretical isotropic maximum m * log(1 + gamma / m)
+        denom = max(1e-6, m * math.log(1.0 + self.gamma / max(1, m)))
+        return (logdet / denom).clamp(0.0, 1.0)
+
+    def forward(self, h: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+        k = self.excitation(h)
+        with torch.no_grad():
+            q = self.excitation(z.detach())
+        ratio = torch.log((q + self.eps) / (k + self.eps))
+        return self.weight * F.relu(ratio).pow(2)
+
+
 def tangent_hybrid_loss(
     pred_m: torch.Tensor,
     target_dz: torch.Tensor,

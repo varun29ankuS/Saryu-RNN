@@ -57,3 +57,48 @@ def test_saryu_e2e_flow_jepa_all_arms_and_groupnorm():
         a_sample = ema.shadow.sample_chunk(ctx, ctx_mask, cond, n_steps=5)
         assert a_sample.shape == (B, 10, 7)
         assert torch.isfinite(a_sample).all()
+
+
+def test_saryu_stage7_resnet34_160_and_sadl():
+    """Stage-7 160x160 Dual FiLM-ResNet-34 + Matrix Householder + SADL pre-projector guard."""
+    from robotics.saryu_jepa.losses import SADLSupplyDemandLoss
+
+    torch.manual_seed(7)
+    B, T_hist, L_txt = 4, 9, 10
+    model = SaryuE2EFlowJEPA(
+        hist_vis_dim=64, proprio_dim=8, text_dim=64, action_dim=7, chunk_steps=10,
+        d_model=64, n_flow_layers=2, n_heads=4, mem_type="matrix_householder",
+        mem_layers=2, mem_heads=4, mem_chunk=8, pretrained_vision=False,
+        vision_backbone="resnet34", img_size=160,
+    )
+    for m in model.modules():
+        assert not isinstance(m, nn.BatchNorm2d), "BatchNorm2d must be replaced with GroupNorm"
+
+    av_img = torch.rand(B, 3, 160, 160)
+    wr_img = torch.rand(B, 3, 160, 160)
+    pooled_hist = torch.randn(B, T_hist, 64)
+    prop_hist = torch.randn(B, T_hist, 8)
+    aprev_hist = torch.randn(B, T_hist, 7)
+    keep = torch.ones(B, T_hist, dtype=torch.bool)
+    e_pool = torch.randn(B, 64)
+    txt_toks = torch.randn(B, L_txt, 64)
+    txt_mask = torch.zeros(B, L_txt, dtype=torch.bool)
+
+    h_hist, z_hist = model.encode_compact_with_pre(pooled_hist, prop_hist)
+    h_t, z_t = h_hist[:, -1], z_hist[:, -1]
+    sadl = SADLSupplyDemandLoss(weight=0.05)
+    loss_sadl = sadl(h_t, z_t)
+    assert torch.isfinite(loss_sadl)
+
+    s_seq = model.memory(z_hist.detach(), aprev_hist, keep=keep)
+    s_t = s_seq[:, -1]
+    vis_tok = model.encode_live_vision(av_img, wr_img, e_pool)
+    assert vis_tok.shape == (B, 202, 64), f"Expected 202 tokens at 160x160, got {vis_tok.shape}"
+
+    m_hat, _ = model.tangent_head(z_t, e_pool, s_t=s_t, detach_state=True)
+    ctx, ctx_mask = model.build_context(vis_tok, txt_toks, txt_mask, prop_hist[:, -1], s_t, m_hat)
+    cond = z_t + m_hat + s_t
+    loss = model.flow_matching_loss(torch.randn(B, 10, 7), ctx, ctx_mask, cond) + loss_sadl
+    assert torch.isfinite(loss)
+    loss.backward()
+
