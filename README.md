@@ -13,6 +13,7 @@
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.x-ee4c2c.svg)](https://pytorch.org)
 
 [Website](https://varun29ankuS.github.io/Saryu-RNN/) ·
+[Robotics (LIBERO)](#robotics-saryu-e2e-matrix-flow-on-libero) ·
 [What the research found](#what-the-research-found) ·
 [Why it is built this way](#why-it-is-built-this-way) ·
 [Results](#results-character-level-enwik8) ·
@@ -280,6 +281,51 @@ path is a Python loop over many small operations, and the same measurement again
 went the other way. The honest position is **GRU-quality, parallel-trainable** -- narrower than
 what this page previously implied, and supported on both halves.
 
+## Robotics: Saryu-E2E-Matrix-Flow on LIBERO
+
+The 2D matrix-state Householder memory (`robotics/saryu_jepa/householder_plus.py`) was applied to
+visuomotor robot control on all four **LIBERO** 3D MuJoCo manipulation suites (`robotics/saryu_jepa/`).
+
+**Architecture (`SaryuE2EFlowJEPA`, 37.54M trainable parameters):**
+- **Dual end-to-end FiLM-ResNet-18 (GroupNorm)** encoders for room (`agentview`) and wrist
+  (`eye_in_hand`) cameras (all `BatchNorm2d` replaced with `GroupNorm` to eliminate sim-vs-dataset
+  stat drift).
+- **2D Matrix-State Householder Memory (`HouseholderMatrixMemory`)** with norm-before-gate readout
+  carrying fixed-size $O(1)$ associative episode memory across 400–520 step episodes.
+- **JEPA Tangent-Bundle auxiliary head** predicting future latent state deltas ($\Delta z$)
+  conditioned on SigLIP task embeddings + recurrent state, regularized with **SIGReg** (and
+  **SADL** pre-projector supply-demand guard in `losses.py` for Stage 7).
+- **6-layer Rectified Flow Matching** action-chunk decoder (10-step chunks, 10 Euler integration
+  steps, EMA weights). Single forward pass at inference — no test-time rollout/MCTS planner.
+
+**Live 3D MuJoCo Results (100 rollouts/suite, 400 total; 50 demos/task, zero robotics pretraining, 1× T4, pure `fp32`):**
+
+| Suite | Saryu Stage 5 (1D Vector HH, 36.0M) | Saryu Stage 6 (2D Matrix HH, 37.5M, `replan=3, TE`) | Saryu Stage 6 (`replan=6, no TE`) | OpenVLA 7B (186× larger, 970k pretrain) | Octo-Base (800k pretrain) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **LIBERO-Goal** | — | **90.0%** (`80.2 ms` / `37.4 Hz`) | **90.0%** (`75.2 ms` / **79.8 Hz**) | 79.2% | 84.6% |
+| **LIBERO-Spatial** | 86.0% (`59.2 ms` / `101 Hz`) | 84.0% (`76.2 ms` / `39.4 Hz`) | **85.0%** (`74.8 ms` / **80.2 Hz**) | 84.7% | 78.9% |
+| **LIBERO-Object** | 87.0% (`57.5 ms` / `104 Hz`) | **83.0%** (`77.1 ms` / `38.9 Hz`) | 82.0% (`81.0 ms` / **74.1 Hz**) | 88.4% | 85.7% |
+| **LIBERO-10 (Long)** | 48.0% (`55.4 ms` / `108 Hz`) | **75.0%** (`80.6 ms` / `37.2 Hz`) | 64.0% (`76.4 ms` / **78.5 Hz**) | 53.7% | 51.1% |
+| **4-Suite Mean** | — | **83.0%** (best-per-suite: **84.5%**) | 80.3% (**~78 Hz**) | 76.5% | 75.1% |
+
+**What is verified vs. what is still open:**
+- **Memory ablation (LIBERO-10):** Swapping 1D Vector Householder → 2D Matrix-State Householder
+  (+ 6-layer flow, 45k steps) jumped LIBERO-10 from **48.0% → 75.0% (+27 pts)**, with all 10/10
+  long-horizon tasks ≥ 50%. Earlier matched frozen-vision controls (`saryu_flow_jepa_libero10.txt`,
+  `saryu_flow_jepa_libero10_v3.txt`) showed 2.0×–2.67× higher live LIBERO-10 success with Saryu
+  memory vs. memoryless Flow-JEPA.
+- **Closed-loop vs. open-loop ablation:** Disabling temporal ensembling (`replan=6, use_te=False`)
+  doubles effective control speed (`~38 Hz → ~78 Hz`) with zero loss on short-horizon suites
+  (`Goal` 90%, `Spatial` 85%, `Object` 82%), but drops 520-step `LIBERO-10` by **−11.0 pts**
+  (`75% → 64%`), confirming tighter closed-loop replanning matters on long-horizon contact tasks.
+- **Caveats:** Results above are single training seed per suite (100 rollouts each across 10 tasks);
+  multi-seed error bars are not yet run. All raw logs and per-task breakdowns are in
+  [`evidence/results/saryu_s6_matrix_flow_libero.txt`](evidence/results/saryu_s6_matrix_flow_libero.txt)
+  and [`evidence/results/saryu_e2e_flow_libero.txt`](evidence/results/saryu_e2e_flow_libero.txt).
+- **In progress (Stage 7):** Code in `robotics/saryu_jepa/` now supports `160×160` native rendering,
+  GroupNorm `ResNet-34` (`202` spatial tokens), CNN-only `fp16` autocast, and `SADLSupplyDemandLoss`
+  pre-projector collapse guard (`tests/test_saryu_e2e_flow.py`, `tests/test_saryu_jepa.py`).
+
 ## Quickstart
 
 Requires Python 3.10+.
@@ -319,6 +365,7 @@ evidence/               the small experiments behind each design choice, with th
   cell_shootout.py        matrix-with-contraction vs wide-vector-with-unbinding, at equal state
   CLAIMS.md               every claim made here, 13 of 22 retracted, and what caught each
 experimental/memory/    the matrix-memory extension (see its README)
+robotics/saryu_jepa/    Saryu-E2E-Matrix-Flow LIBERO policy, 2D Householder memory, SIGReg + SADL losses
 paper/main.pdf          report A: the architecture, the kernel, the trained models
 paper/paperB.pdf        report B: what the transport does when it cannot solve a group
 checkpoints/            saryu_25m.pt, saryu_v4b_last.pt  (release v0.1, not in git)
