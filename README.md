@@ -205,7 +205,7 @@ character-level enwik8, so each design question is settled in hours before anyth
 Predictions are committed before a run and reported whichever way they come out; the same-order
 control in [`evidence/same_order.py`](evidence/same_order.py) is recorded as falsified, because one
 of its 28 scored failures missed the registered tolerance, and it says so.
-[`evidence/CLAIMS.md`](evidence/CLAIMS.md) is the ledger of every claim this project has made — 42
+[`evidence/CLAIMS.md`](evidence/CLAIMS.md) is the ledger of every claim this project has made — 48
 so far, most of them retracted or corrected — with what caught each one. A test that decided nothing is recorded as
 void rather than negative, so it is not later miscounted as evidence.
 
@@ -373,7 +373,7 @@ evidence/               the small experiments behind each design choice, with th
   verify_paperB.py        recomputes every derived number in paper B from the group definitions
   baseline_transformer.py a matched transformer on the recall task: the control 170 runs lacked
   cell_shootout.py        matrix-with-contraction vs wide-vector-with-unbinding, at equal state
-  CLAIMS.md               every claim made here (42), most retracted or corrected, and what caught each
+  CLAIMS.md               every claim made here (48), most retracted or corrected, and what caught each
 experimental/memory/    the matrix-memory extension (see its README)
 robotics/saryu_jepa/    Saryu-E2E-Matrix-Flow LIBERO policy, 2D Householder memory, SIGReg + SADL losses
 paper/main.pdf          report A: the architecture, the kernel, the trained models
