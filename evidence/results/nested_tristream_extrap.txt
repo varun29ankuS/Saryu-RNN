@@ -1,0 +1,7 @@
+=== Nested 2-Level Tri-Stream Extreme Extrapolation (Train=24 steps -> Eval up to 384 steps = 16x!) ===
+    params=22683 | 2 seeds x 800 steps | total=426.2s
+  T= 24 ( 1x) | Fast_S3=100.0% [100.0, 100.0] | Macro_S3=100.0% [100.0, 100.0] | Fact=100.0% | R^2= 99.2%
+  T= 48 ( 2x) | Fast_S3=100.0% [100.0, 100.0] | Macro_S3=100.0% [100.0, 100.0] | Fact=100.0% | R^2= 91.1%
+  T= 96 ( 4x) | Fast_S3=100.0% [100.0, 100.0] | Macro_S3= 99.0% [98.0, 100.0] | Fact= 99.6% | R^2= 70.6%
+  T=192 ( 8x) | Fast_S3=100.0% [100.0, 100.0] | Macro_S3= 85.9% [73.0, 98.8] | Fact= 99.2% | R^2= 42.9%
+  T=384 (16x) | Fast_S3=100.0% [100.0, 100.0] | Macro_S3= 52.0% [34.8, 69.1] | Fact= 94.7% | R^2= 14.4%

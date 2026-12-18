@@ -1,0 +1,38 @@
+Stage-7 Saryu-E2E-Matrix-Flow (ResNet-34 @ 160x160 + SADL + CNN fp16) Live 3D MuJoCo LIBERO Results
+====================================================================================================
+Date: 2026-12-18
+Architecture: Dual End-to-End FiLM-ResNet-34 (GroupNorm, 160x160 -> 202 visual tokens) +
+              2D Matrix-State Householder Memory (hist_stride=4) + Masked SigLIP +
+              6-layer Rectified Flow (10-step) + EMA + SADLSupplyDemandLoss (w=0.05).
+Training:     DEMOS=50, BS=64, LR_VIS=1e-4, LR_HEAD=3e-4, CNN_FP16=True (policy fp32), 1x T4.
+Eval:         100 live rollouts, replan_every=3, use_te=True.
+
+1. LIBERO-Object (`YOUR_KAGGLE_USERNAME/saryu-s7-object`, 57.77M trainable, 55k steps):
+   LIVE SUCCESS RATE: 64.0% (64/100)  [REGRESSION: -19.0 pts vs Stage-6 ResNet-18@128 (83.0%), -23.0 pts vs Stage-5 (87.0%)]
+   LATENCY:           89.56 ms/plan (33.5 Hz eff. @ replan=3) | total=36493.2s
+   Train @54k:        loss_flow=0.1307 (min 0.1194 @47k), loss_sadl=0.0000, cos=0.856, cka=0.913, z_rank=17.3 (up from 10.0)
+   Per-task:
+     task_0:  80% (up from 50%) | task_1:  90% (up from 60%) | task_2: 100% | task_3:  60% | task_4:  60%
+     task_5:  40% (down from 100%) | task_6:  60% (down from 100%) | task_7:  50% | task_8:  50% | task_9:  50%
+   Diagnosis:
+     - SADL worked as intended on representation rank (z_rank 10.0 -> 17.3, cka 0.79 -> 0.913) and
+       160x160 ResNet-34 lifted hard task_0/task_1 (50/60% -> 80/90%).
+     - However, overall live success regressed sharply (-19 pts), likely due to (a) overfitting a
+       57.8M dual ResNet-34 for 55k steps on 50 demos/task (loss_flow fell to 0.119) and/or
+       (b) CNN_FP16=True during training vs fp32 during eval.
+
+2. LIBERO-10 / Long (`YOUR_KAGGLE_USERNAME/saryu-s7-l10`, 57.77M trainable, 50k steps):
+   LIVE SUCCESS RATE: 67.0% (67/100)  [REGRESSION: -8.0 pts vs Stage-6 ResNet-18@128 (75.0%), still +13.3 pts over 7B OpenVLA (53.7%)]
+   LATENCY:           88.57 ms/plan (33.9 Hz eff. @ replan=3) | total=40568.5s
+   Train @50k:        loss_flow=0.1792, loss_sadl=0.0001, cos=0.743, cka=0.773, z_rank=19.4 (up from 7.5)
+   Per-task:
+     task_0:  70% | task_1: 100% | task_2:  70% | task_3:  60% | task_4:  60%
+     task_5:  90% | task_6:  20% | task_7: 100% | task_8:  70% | task_9:  30%
+
+Stage-7 Overall Verdict (2/2 suites confirm):
+  - Scaling vision from lean 37.5M ResNet-18@128 (pure fp32) to 57.8M ResNet-34@160 (CNN_FP16=True)
+    regressed BOTH suites (-19 pts Object, -8 pts LIBERO-10) while slowing inference (~80 -> ~89 ms).
+  - Stage-6's lean 37.5M ResNet-18@128 (pure fp32) remains the robotics champion (83.0% 4-suite mean,
+    90% Goal, 75% LIBERO-10). Next robotics wave should keep the lean ResNet-18@128 pure-fp32 backbone
+    and test Saryu Dual/Tri-Stream memory + fixed history cadence directly against Matrix2D-only.
+
