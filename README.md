@@ -298,7 +298,7 @@ visuomotor robot control on all four **LIBERO** 3D MuJoCo manipulation suites (`
 - **6-layer Rectified Flow Matching** action-chunk decoder (10-step chunks, 10 Euler integration
   steps, EMA weights). Single forward pass at inference — no test-time rollout/MCTS planner.
 
-**Live 3D MuJoCo Results (100 rollouts/suite, 400 total; 50 demos/task, zero robotics pretraining, 1× T4, pure `fp32`):**
+**Live 3D MuJoCo Results (100 rollouts/suite, 400 total; 50 demos/task on LIBERO, zero robotics pretraining — uses pretrained general-purpose ImageNet ResNet + frozen DINOv3/SigLIP, 1× T4, pure `fp32`; total inference footprint ~37.5M trainable policy + ~195M frozen DINOv3/SigLIP encoders):**
 
 | Suite | Saryu Stage 5 (1D Vector HH, 36.0M) | Saryu Stage 6 (2D Matrix HH, 37.5M, `replan=3, TE`) | Saryu Stage 6 (`replan=6, no TE`) | OpenVLA 7B (186× larger, 970k pretrain) | Octo-Base (800k pretrain) |
 | :--- | :--- | :--- | :--- | :--- | :--- |

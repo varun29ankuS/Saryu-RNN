@@ -293,6 +293,7 @@ def sample_e2e_batch(
     rng: np.random.RandomState,
 ) -> dict[str, torch.Tensor]:
     av_b, wr_b, pool_hist_b, st_hist_b, aprev_hist_b = [], [], [], [], []
+    pool_curr_b, st_curr_b = [], []
     pool_next_b, st_next_b, act_b, tp_b, ts_b, tm_b = [], [], [], [], [], []
     lens = []
 
@@ -300,13 +301,14 @@ def sample_e2e_batch(
         ep = episodes[rng.randint(0, len(episodes))]
         L = len(ep.actions)
         t = int(rng.randint(0, max(1, L - 2)))
-        h_idxs = list(range(t % hist_stride, t + 1, hist_stride))[-max_hist:]
-        if not h_idxs or h_idxs[-1] != t:
-            h_idxs.append(t)
+        # Exact same 0, stride, 2*stride, ... cadence as eval_e2e_mujoco (step % hist_stride == 0)
+        h_idxs = list(range(0, t + 1, hist_stride))[-max_hist:]
         lens.append(len(h_idxs))
 
         av_b.append(ep.av_imgs[t])
         wr_b.append(ep.wr_imgs[t])
+        pool_curr_b.append(ep.pooled[t])
+        st_curr_b.append(ep.state[t])
         pool_hist_b.append(ep.pooled[h_idxs])
         st_hist_b.append(ep.state[h_idxs])
         ap_h = np.zeros((len(h_idxs), 7), dtype=np.float32)
@@ -339,8 +341,10 @@ def sample_e2e_batch(
         keep[i, :n] = True
 
     return {
-        "av_img": torch.from_numpy(np.stack(av_b, axis=0)),            # [B, 3, 128, 128] uint8
-        "wr_img": torch.from_numpy(np.stack(wr_b, axis=0)),            # [B, 3, 128, 128] uint8
+        "av_img": torch.from_numpy(np.stack(av_b, axis=0)),            # [B, 3, S, S] uint8
+        "wr_img": torch.from_numpy(np.stack(wr_b, axis=0)),            # [B, 3, S, S] uint8
+        "pool_curr": torch.from_numpy(np.stack(pool_curr_b, axis=0)),  # [B, 768] fp16
+        "st_curr": torch.from_numpy(np.stack(st_curr_b, axis=0)),      # [B, 8]
         "pool_hist": torch.from_numpy(ph_pad),                         # [B, T, 768] fp16
         "st_hist": torch.from_numpy(sh_pad),                           # [B, T, 8]
         "aprev_hist": torch.from_numpy(ap_pad),                        # [B, T, 7]
@@ -597,6 +601,8 @@ def main() -> None:
         )
         av_img = augment_live_images(batch["av_img"].to(device, non_blocking=True), pad=4)
         wr_img = augment_live_images(batch["wr_img"].to(device, non_blocking=True), pad=4)
+        pool_curr = batch["pool_curr"].to(device, non_blocking=True).float()
+        st_t = batch["st_curr"].to(device, non_blocking=True).float()
         pool_hist = batch["pool_hist"].to(device, non_blocking=True).float()
         st_hist = batch["st_hist"].to(device, non_blocking=True).float()
         aprev_hist = batch["aprev_hist"].to(device, non_blocking=True).float()
@@ -611,15 +617,13 @@ def main() -> None:
 
         # Pure fp32 policy/memory/flow/JEPA; optional fp16 autocast ONLY on CNN vision stem
         opt.zero_grad(set_to_none=True)
-        h_hist, z_hist = model.encode_compact_with_pre(pool_hist, st_hist)
-        b_idx = torch.arange(bs, device=device)
-        h_t = h_hist[b_idx, last_idx]
-        z_t = z_hist[b_idx, last_idx]
-        st_t = st_hist[b_idx, last_idx]
+        h_t, z_t = model.encode_compact_with_pre(pool_curr, st_t)
         z_next = model.encode_compact(pool_next, st_next)
 
         s_t = None
         if model.memory is not None:
+            b_idx = torch.arange(bs, device=device)
+            z_hist = model.encode_compact(pool_hist, st_hist)
             s_seq = model.memory(z_hist.detach(), aprev_hist, keep=keep)
             s_t = s_seq[b_idx, last_idx]
 

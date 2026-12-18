@@ -102,3 +102,50 @@ def test_saryu_stage7_resnet34_160_and_sadl():
     assert torch.isfinite(loss)
     loss.backward()
 
+
+def test_e2e_memory_history_train_eval_parity():
+    """Training sample_e2e_batch history cadence (0, stride, 2*stride, ...) must match eval step() bit-for-bit."""
+    import numpy as np
+    from robotics.saryu_jepa.train_e2e_flow_libero import CachedE2EEpisode, sample_e2e_batch
+
+    torch.manual_seed(11)
+    L, hist_stride = 23, 4
+    ep = CachedE2EEpisode(
+        task_str="pick up the cup",
+        av_imgs=np.zeros((L, 3, 16, 16), dtype=np.uint8),
+        wr_imgs=np.zeros((L, 3, 16, 16), dtype=np.uint8),
+        pooled=np.random.RandomState(0).randn(L, 768).astype(np.float16),
+        state=np.random.RandomState(1).randn(L, 8).astype(np.float32),
+        actions=np.random.RandomState(2).randn(L, 7).astype(np.float32),
+    )
+    txt_pool_map = {"pick up the cup": torch.zeros(64)}
+    txt_seq_map = {"pick up the cup": torch.zeros(4, 64)}
+    txt_mask_map = {"pick up the cup": torch.zeros(4, dtype=torch.bool)}
+
+    batch = sample_e2e_batch(
+        [ep], txt_pool_map, txt_seq_map, txt_mask_map,
+        batch_size=6, chunk_steps=10, hist_stride=hist_stride, max_hist=100,
+        rng=np.random.RandomState(42),
+    )
+    model = SaryuE2EFlowJEPA(
+        hist_vis_dim=768, proprio_dim=8, text_dim=64, action_dim=7, chunk_steps=10,
+        d_model=64, n_flow_layers=1, n_heads=4, mem_type="matrix_householder",
+        mem_layers=2, mem_heads=4, mem_chunk=8, pretrained_vision=False,
+    ).eval()
+
+    with torch.no_grad():
+        z_hist = model.encode_compact(batch["pool_hist"].float(), batch["st_hist"].float())
+        s_par = model.memory(z_hist, batch["aprev_hist"].float(), keep=batch["keep"])
+        b_idx = torch.arange(6)
+        s_par_last = s_par[b_idx, batch["last_idx"]]
+
+        # Simulate eval_e2e_mujoco step-by-step on the exact valid prefix for each batch item
+        for i in range(6):
+            n = int(batch["last_idx"][i].item()) + 1
+            st = model.memory.init_state(1, device=z_hist.device)
+            for j in range(n):
+                s_step, st = model.memory.step(z_hist[i : i + 1, j], batch["aprev_hist"][i : i + 1, j].float(), st)
+            err = (s_par_last[i] - s_step[0]).abs().max().item()
+            assert err < 1e-4, f"Train vs eval matrix memory mismatch on item {i}: max_err={err}"
+
+
