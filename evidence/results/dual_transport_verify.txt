@@ -1,0 +1,38 @@
+Saryu Dual-Stream Verification: Independent Pure Householder Transport (g=0) || 2D Matrix Memory
+==================================================================================================
+Date: 2026-12-18
+Scripts: evidence/dual_transport_verify.py & scratch/run_s3_part.py (CPU, fp32)
+
+1. Joint Z_4 Phase (24 steps) + Static Fact Recall (32-way, 3 seeds x 800 steps, 512 eval eps/seed):
+   Matched GRU                    | params=104352 | joint=  8.4% [6.4, 10.4, 8.4]    | phase= 21.6% | fact= 35.5% | 74.9s/seed
+   Matched Matrix2D (DeltaNet)    | params= 37092 | joint= 26.0% [25.2, 27.0, 25.8]  | phase= 26.0% | fact= 99.9% | 262.1s/seed
+   Parallel(PureHH[g=0], Mat2D)   | params= 32196 | joint= 50.8% [50.6, 49.0, 52.9]  | phase= 50.8% | fact=100.0% | 362.2s/seed
+     4x4 Phase Confusion Matrix (summed over 3 seeds = 1536 eps; 0 off-parity errors = 100.0% Z_4/Z_2):
+       true 0: [215,   0, 136,   0]
+       true 1: [  0, 213,   0, 162]
+       true 2: [255,   0, 153,   0]
+       true 3: [  0, 202,   0, 200]
+
+2. Causal Additive-Write Sweep on Pure Z_4 (24 steps, 2 seeds x 600 steps):
+   g_cap=0.00 | phase_acc= 50.1% [51.0, 49.2]
+   g_cap=0.02 | phase_acc= 50.2% [50.4, 50.0]
+   g_cap=0.10 | phase_acc= 49.3% [49.2, 49.4]
+   g_cap=0.50 | phase_acc= 36.4% [23.4, 49.4]   <-- seed 0 collapses to chance (parasitic attractor)
+
+3. Non-Abelian S_3 (12 steps, order-sensitive!) + Static Facts (48-way, 2 seeds x 800 steps, 512 eval eps/seed):
+   Matched GRU                    | params=105392 | joint=  7.4% [6.8, 8.0]   | S3= 17.1% | fact= 37.4% | rev_diff=  1.0% | rev_both_ok=  0.0% | 66.9s/seed
+   Matched Matrix2D (DeltaNet)    | params= 38004 | joint= 25.4% [18.4, 32.4] | S3= 25.4% | fact=100.0% | rev_diff=  1.0% | rev_both_ok=  0.2% | 226.5s/seed
+   Parallel(PureHH[g=0], Mat2D)   | params= 33492 | joint= 99.8% [99.8, 99.8] | S3= 99.9% | fact= 99.9% | rev_diff=100.0% | rev_both_ok=100.0% | 258.0s/seed
+     6x6 S_3 Confusion Matrix (summed over 2 seeds = 1024 eps; 1023/1024 exact!):
+       true 0: [178,   0,   0,   0,   0,   0]
+       true 1: [  0, 154,   0,   0,   0,   0]
+       true 2: [  0,   0, 140,   0,   0,   0]
+       true 3: [  1,   0,   0, 205,   0,   0]
+       true 4: [  0,   0,   0,   0, 160,   0]
+       true 5: [  0,   0,   0,   0,   0, 186]
+
+Verdict:
+  - Standard Gated DeltaNet (Matrix2D) gets 100.0% static fact recall but 0.2% on non-commuting reversed pairs.
+  - Matched GRU (3.1x larger) collapses on both (7.4% joint, 0.0% reversed pairs).
+  - Saryu Dual-Stream (PureHH[g=0] || Matrix2D, smallest model at 33.5k params) hits 99.8% joint across
+    both seeds (99.9% S_3 across all 6 states, 99.9% static facts, 100.0% exact on reversed non-commuting order).
