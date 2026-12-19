@@ -10,6 +10,7 @@ from robotics.saryu_jepa.householder_plus import (
     ComplexPhaseHouseholderMemory,
     HouseholderMatrixMemory,
     HouseholderTensor3DMemory,
+    SaryuNestedTriStreamMemory,
     SaryuTriStreamMemory,
 )
 
@@ -140,5 +141,31 @@ def test_saryu_tristream_memory_train_equals_step_and_param_budget():
 
     max_err = (y_par - y_seq).abs().max().item()
     assert max_err < 1e-4, f"SaryuTriStream train!=step max_err={max_err}"
+
+
+def test_saryu_nested_tristream_memory_train_equals_step_and_param_budget():
+    torch.manual_seed(6)
+    mem = SaryuNestedTriStreamMemory(latent_dim=256, action_dim=7, mem_dim=256, n_layers=2, n_heads=8, slow_stride=4)
+    mat = HouseholderMatrixMemory(latent_dim=256, action_dim=7, mem_dim=256, n_layers=2, n_heads=8)
+    n_nest = sum(p.numel() for p in mem.parameters())
+    n_mat = sum(p.numel() for p in mat.parameters())
+    assert n_nest <= n_mat, f"Expected NestedTriStream ({n_nest}) <= Matrix2D ({n_mat}) params"
+
+    mem.eval()
+    B, T = 2, 19
+    z = torch.randn(B, T, 256)
+    a = torch.randn(B, T, 7)
+    with torch.no_grad():
+        y_par = mem(z, a)
+        st = mem.init_state(B, z.device)
+        ys = []
+        for t in range(T):
+            yt, st = mem.step(z[:, t], a[:, t], st)
+            ys.append(yt)
+        y_seq = torch.stack(ys, dim=1)
+
+    max_err = (y_par - y_seq).abs().max().item()
+    assert max_err < 1e-4, f"SaryuNestedTriStream train!=step max_err={max_err}"
+
 
 

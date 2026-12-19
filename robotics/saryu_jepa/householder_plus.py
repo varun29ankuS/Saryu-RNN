@@ -1088,6 +1088,131 @@ class SaryuTriStreamMemory(nn.Module):
             return x + fused
 
 
+class _TriStreamLevel(nn.Module):
+    """Single reusable Tri-Stream level with exact step() parity and per-stream RMSNorm export."""
+
+    def __init__(self, in_dim: int, d_tr: int, h_tr: int, d_int: int, d_mat: int, h_mat: int, n_mat_layers: int = 1) -> None:
+        super().__init__()
+        self.out_dim = d_tr + d_int + d_mat
+        self.transport = PureHouseholderTransportLayer(in_dim=in_dim, mem_dim=d_tr, n_heads=h_tr, n_refl=2)
+        self.integrator = ContinuousLeakyIntegratorLayer(in_dim=in_dim, mem_dim=d_int)
+        self.mat_in = nn.Linear(in_dim, d_mat)
+        self.mat_layers = nn.ModuleList([HouseholderMatrixLayer(mem_dim=d_mat, n_heads=h_mat) for _ in range(n_mat_layers)])
+        self.norm_tr = _RMSNorm(d_tr)
+        self.norm_int = _RMSNorm(d_int)
+        self.norm_mat = _RMSNorm(d_mat)
+
+    def init_state(self, batch_size: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, list[torch.Tensor]]:
+        return (
+            self.transport.init_state(batch_size, device),
+            self.integrator.init_state(batch_size, device),
+            [layer.init_state(batch_size, device) for layer in self.mat_layers],
+        )
+
+    def step(
+        self, x_t: torch.Tensor, state: tuple[torch.Tensor, torch.Tensor, list[torch.Tensor]]
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor, list[torch.Tensor]]]:
+        st_tr, st_int, st_mats = state
+        y_tr, nst_tr = self.transport.step(x_t, st_tr)
+        y_int, nst_int = self.integrator.step(x_t, st_int)
+        xm = self.mat_in(x_t.float())
+        nst_mats = []
+        for layer, sm in zip(self.mat_layers, st_mats):
+            xm, nsm = layer.step(xm, sm)
+            nst_mats.append(nsm)
+        norm_cat = torch.cat([self.norm_tr(y_tr), self.norm_int(y_int), self.norm_mat(xm)], dim=-1)
+        return norm_cat, (nst_tr, nst_int, nst_mats)
+
+    def forward(self, x_seq: torch.Tensor, keep: Optional[torch.Tensor] = None) -> torch.Tensor:
+        y_tr = self.transport(x_seq, keep=keep)
+        y_int = self.integrator(x_seq, keep=keep)
+        xm = self.mat_in(x_seq.float())
+        for layer in self.mat_layers:
+            xm = layer(xm, keep=keep)
+        return torch.cat([self.norm_tr(y_tr), self.norm_int(y_int), self.norm_mat(xm)], dim=-1)
+
+
+class SaryuNestedTriStreamMemory(nn.Module):
+    """2-Level Nested Tri-Stream episodic memory (stride 1 -> 4) with per-stream RMSNorm boundaries.
+
+    Level 1 (Fast) ticks every step; Level 2 (Slow) ticks at step % stride == 0 on
+    cat([x_t, norm_l1_t.detach()]), preventing continuous-integrator scale drift from
+    destabilizing Level 2 while preserving exact train == step parity (<1e-4).
+    """
+
+    def __init__(
+        self,
+        latent_dim: int = 256,
+        action_dim: int = 7,
+        mem_dim: int = 256,
+        n_layers: int = 2,
+        n_heads: int = 8,
+        slow_stride: int = 4,
+    ) -> None:
+        super().__init__()
+        self.mem_dim = mem_dim
+        self.slow_stride = int(slow_stride)
+        self.in_proj = nn.Sequential(
+            nn.Linear(latent_dim + action_dim, mem_dim),
+            _RMSNorm(mem_dim),
+        )
+        d_tr = max(16, (mem_dim // 4 // 4) * 4)
+        h_tr = max(2, min(4, d_tr // 8))
+        d_int = max(16, mem_dim // 4)
+        h_mat = max(2, n_heads // 2)
+        d_mat = max(h_mat * 8, ((mem_dim // 2) // h_mat) * h_mat)
+
+        self.l1 = _TriStreamLevel(mem_dim, d_tr=d_tr, h_tr=h_tr, d_int=d_int, d_mat=d_mat, h_mat=h_mat, n_mat_layers=1)
+        d_slow_in = max(32, mem_dim // 2)
+        self.to_l2 = nn.Sequential(nn.Linear(mem_dim + self.l1.out_dim, d_slow_in), _RMSNorm(d_slow_in))
+        self.l2 = _TriStreamLevel(d_slow_in, d_tr=d_tr, h_tr=h_tr, d_int=d_int // 2, d_mat=d_mat, h_mat=h_mat, n_mat_layers=1)
+        self.out_fuse = nn.Sequential(
+            nn.Linear(self.l1.out_dim + self.l2.out_dim, mem_dim),
+            _RMSNorm(mem_dim),
+        )
+
+    def init_state(self, batch_size: int, device: torch.device):
+        return (
+            0,
+            self.l1.init_state(batch_size, device),
+            self.l2.init_state(batch_size, device),
+            torch.zeros(batch_size, self.l2.out_dim, device=device, dtype=torch.float32),
+        )
+
+    def step(self, z_t: torch.Tensor, a_prev: torch.Tensor, state):
+        t_idx, st1, st2, last_y2 = state
+        x = self.in_proj(torch.cat([z_t.float(), a_prev.float()], dim=-1))
+        y1, nst1 = self.l1.step(x, st1)
+        if t_idx % self.slow_stride == 0:
+            x2 = self.to_l2(torch.cat([x, y1.detach()], dim=-1))
+            y2, nst2 = self.l2.step(x2, st2)
+        else:
+            y2, nst2 = last_y2, st2
+        fused = self.out_fuse(torch.cat([y1, y2], dim=-1))
+        return x + fused, (t_idx + 1, nst1, nst2, y2)
+
+    def forward(
+        self,
+        z_seq: torch.Tensor,
+        a_prev_seq: torch.Tensor,
+        keep: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            B, T, _ = z_seq.shape
+            x = self.in_proj(torch.cat([z_seq.float(), a_prev_seq.float()], dim=-1))
+            y1_seq = self.l1(x, keep=keep)
+
+            slow_idxs = list(range(0, T, self.slow_stride))
+            x2_in = self.to_l2(torch.cat([x[:, slow_idxs], y1_seq[:, slow_idxs].detach()], dim=-1))
+            keep_slow = keep[:, slow_idxs] if keep is not None else None
+            y2_slow = self.l2(x2_in, keep=keep_slow)  # [B, S, d2]
+
+            # Hold each slow tick across its stride window (exact parity with step()!)
+            y2_seq = y2_slow.repeat_interleave(self.slow_stride, dim=1)[:, :T]
+            fused = self.out_fuse(torch.cat([y1_seq, y2_seq], dim=-1))
+            return x + fused
+
+
 __all__ = [
     "ComplexHouseholderMatrixLayer",
     "ComplexHouseholderMatrixMemory",
@@ -1101,5 +1226,6 @@ __all__ = [
     "PureHouseholderTransportLayer",
     "RotaryHouseholderMatrixLayer",
     "RotaryHouseholderMatrixMemory",
+    "SaryuNestedTriStreamMemory",
     "SaryuTriStreamMemory",
 ]
