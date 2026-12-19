@@ -29,6 +29,7 @@ from .householder_plus import (  # noqa: E402
     ComplexHouseholderMatrixMemory,
     ComplexPhaseHouseholderMemory,
     HouseholderMatrixMemory,
+    SaryuTriStreamMemory,
 )
 from .memory import GRUEpisodeMemory, SaryuEpisodeMemory  # noqa: E402
 from .model import RMSProjector, TangentBundleMorphism  # noqa: E402
@@ -261,6 +262,14 @@ class SaryuE2EFlowJEPA(nn.Module):
             )
         elif mem_type == "complex_matrix_householder":
             self.memory = ComplexHouseholderMatrixMemory(
+                latent_dim=d_model,
+                action_dim=action_dim,
+                mem_dim=d_model,
+                n_layers=mem_layers,
+                n_heads=mem_heads,
+            )
+        elif mem_type == "tri_stream":
+            self.memory = SaryuTriStreamMemory(
                 latent_dim=d_model,
                 action_dim=action_dim,
                 mem_dim=d_model,

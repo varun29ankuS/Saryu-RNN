@@ -1,0 +1,26 @@
+Stage-8 Mini-Shootout: Matched 3,500-Step LIBERO-10 Head-to-Head (Matrix2D vs. Saryu Tri-Stream)
+=================================================================================================
+Date: 2026-12-19
+Config (identical across both arms, fixed train/eval memory-history cadence, seed=0):
+  Backbone: Dual FiLM-ResNet-18 (GroupNorm, 128x128), pure fp32, 6-layer Rectified Flow, EMA.
+  Training: SUITE=libero_10, DEMOS=25, STEPS=3500, BS=64, LR_VIS=1e-4, LR_HEAD=3e-4, SADL=0.0.
+  Eval:     50 live 3D MuJoCo rollouts (5 eps x 10 tasks), replan_every=3, use_te=True, flow_steps=10.
+
+1. Matrix2D-only (`YOUR_KAGGLE_USERNAME/saryu-s8-mini-mat2d`, 37.54M trainable):
+   LIVE SUCCESS RATE: 2.0% (1/50) | 1/10 tasks solved
+   LATENCY:           77.90 ms/plan (38.5 Hz eff.) | train=1722.4s | total=8340.3s
+   Train @3500:       loss_flow=0.3125, cos=0.612, cka=0.549, z_rank=2.4
+   Per-task:          task_3: 20% | all other 9 tasks: 0%
+
+2. Saryu Tri-Stream (`YOUR_KAGGLE_USERNAME/saryu-s8-mini-tristream`, 37.45M trainable — SMALLER!):
+   LIVE SUCCESS RATE: 14.0% (7/50) | 5/10 tasks solved  [7.0x higher live success (+12.0 pts) at 3,500 steps!]
+   LATENCY:           77.84 ms/plan (38.5 Hz eff.) | train=2191.4s | total=8390.0s  [ZERO inference overhead!]
+   Train @3500:       loss_flow=0.3420, cos=0.604, cka=0.648, z_rank=2.5
+   Per-task:          task_1: 20% | task_2: 20% | task_3: 60% | task_5: 20% | task_9: 20%
+
+Caveats (CLAIMS.md discipline):
+  - Early/under-trained regime (3,500 steps vs 45,000 in Stage 6) and single seed (50 rollouts).
+  - PureHH + LeakyIntegrator Python loop added ~27% per-step train time (2191s vs 1722s); replacing
+    the PureHH loop with Saryu's chunk-parallel kernel will remove that overhead.
+  - Strong early-training sample-efficiency signal on real 3D MuJoCo LIBERO-10; full 45k-step
+    matched comparison (Tri-Stream vs Matrix2D vs none) is justified next.

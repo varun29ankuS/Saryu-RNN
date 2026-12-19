@@ -1,0 +1,25 @@
+=== 3-Seed Inter-Level Boundary Normalization Control (Train T=24 -> Eval 24, 96, 192, 384) ===
+
+  Mode: none        (142.4s/seed) | fast_int norm pre->post: T=24 (2.73->2.73), T=384 (6.22->6.22)
+    T= 24 ( 1x) | Fast=100.0% | Macro=100.0% [100.0, 100.0, 100.0] | Fact=100.0%
+    T= 96 ( 4x) | Fast= 99.9% | Macro= 99.2% [98.0, 100.0, 99.6] | Fact= 99.7%
+    T=192 ( 8x) | Fast= 99.5% | Macro= 85.4% [73.0, 98.8, 84.4] | Fact= 99.2%
+    T=384 (16x) | Fast= 93.2% | Macro= 43.2% [34.8, 69.1, 25.8] | Fact= 96.1%
+
+  Mode: fixed_scale (140.1s/seed) | fast_int norm pre->post: T=24 (2.84->3.34), T=384 (6.26->7.36)
+    T= 24 ( 1x) | Fast=100.0% | Macro=100.0% [100.0, 100.0, 100.0] | Fact=100.0%
+    T= 96 ( 4x) | Fast=100.0% | Macro= 94.7% [89.8, 95.7, 98.4] | Fact=100.0%
+    T=192 ( 8x) | Fast= 99.9% | Macro= 66.4% [43.8, 67.6, 87.9] | Fact= 98.3%
+    T=384 (16x) | Fast= 96.7% | Macro= 28.4% [21.1, 22.7, 41.4] | Fact= 92.1%
+
+  Mode: clip        (150.9s/seed) | fast_int norm pre->post: T=24 (2.86->2.86), T=384 (6.49->5.91)
+    T= 24 ( 1x) | Fast=100.0% | Macro=100.0% [100.0, 100.0, 100.0] | Fact=100.0%
+    T= 96 ( 4x) | Fast=100.0% | Macro= 96.4% [90.6, 100.0, 98.4] | Fact= 99.2%
+    T=192 ( 8x) | Fast= 98.3% | Macro= 81.8% [53.1, 98.8, 93.4] | Fact= 88.8%
+    T=384 (16x) | Fast= 91.9% | Macro= 41.8% [21.9, 52.7, 50.8] | Fact= 80.7%
+
+  Mode: rmsnorm     (137.6s/seed) | fast_int norm pre->post: T=24 (2.81->3.46), T=384 (7.79->3.46)
+    T= 24 ( 1x) | Fast=100.0% | Macro=100.0% [100.0, 100.0, 100.0] | Fact= 99.9%
+    T= 96 ( 4x) | Fast=100.0% | Macro=100.0% [100.0, 100.0, 100.0] | Fact= 98.2%
+    T=192 ( 8x) | Fast= 97.9% | Macro= 99.3% [98.4, 100.0, 99.6] | Fact= 96.2%
+    T=384 (16x) | Fast= 85.4% | Macro= 82.9% [73.0, 88.7, 87.1] | Fact= 92.8%

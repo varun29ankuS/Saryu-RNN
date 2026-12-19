@@ -11,7 +11,7 @@ from robotics.saryu_jepa.e2e_flow_policy import ModelEMA, SaryuE2EFlowJEPA
 def test_saryu_e2e_flow_jepa_all_arms_and_groupnorm():
     torch.manual_seed(0)
     B, T_hist, L_txt = 2, 13, 12
-    for mem_type in ("saryu", "gru", "none"):
+    for mem_type in ("saryu", "gru", "tri_stream", "none"):
         model = SaryuE2EFlowJEPA(
             hist_vis_dim=64, proprio_dim=8, text_dim=64, action_dim=7, chunk_steps=10,
             d_model=64, n_flow_layers=2, n_heads=4, mem_type=mem_type,
