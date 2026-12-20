@@ -1213,6 +1213,86 @@ class SaryuNestedTriStreamMemory(nn.Module):
             return x + fused
 
 
+class SaryuFullTriStreamMemory(nn.Module):
+    """Full-width 2D Matrix Householder + zero-init lightweight PureHH[g=0] & LeakyIntegrator residual.
+
+    Preserves 100% of HouseholderMatrixMemory's associative capacity (identical in_proj + n_layers
+    full-width HouseholderMatrixLayers) while adding lightweight, independently RMSNorm'd
+    PureHH[g=0] and ContinuousLeakyIntegrator streams through a zero-initialized residual
+    projection. At step 0, forward() and step() are mathematically identical to
+    HouseholderMatrixMemory (~+0.08M / +0.2% params on a 37.5M policy).
+    """
+
+    def __init__(
+        self,
+        latent_dim: int = 256,
+        action_dim: int = 7,
+        mem_dim: int = 256,
+        n_layers: int = 2,
+        n_heads: int = 8,
+    ) -> None:
+        super().__init__()
+        self.mem_dim = mem_dim
+        self.in_proj = nn.Sequential(
+            nn.Linear(latent_dim + action_dim, mem_dim),
+            _RMSNorm(mem_dim),
+        )
+        self.mat_layers = nn.ModuleList([
+            HouseholderMatrixLayer(mem_dim=mem_dim, n_heads=n_heads)
+            for _ in range(n_layers)
+        ])
+        d_tr = max(16, (mem_dim // 4 // 4) * 4)
+        h_tr = max(2, min(4, d_tr // 8))
+        d_int = max(16, mem_dim // 8)
+        self.transport = PureHouseholderTransportLayer(in_dim=mem_dim, mem_dim=d_tr, n_heads=h_tr, n_refl=2)
+        self.integrator = ContinuousLeakyIntegratorLayer(in_dim=mem_dim, mem_dim=d_int)
+        self.norm_tr = _RMSNorm(d_tr)
+        self.norm_int = _RMSNorm(d_int)
+        self.aux_out = nn.Linear(d_tr + d_int, mem_dim, bias=False)
+        nn.init.zeros_(self.aux_out.weight)
+
+    def init_state(self, batch_size: int, device: torch.device) -> tuple[list[torch.Tensor], torch.Tensor, torch.Tensor]:
+        return (
+            [layer.init_state(batch_size, device) for layer in self.mat_layers],
+            self.transport.init_state(batch_size, device),
+            self.integrator.init_state(batch_size, device),
+        )
+
+    def step(
+        self,
+        z_t: torch.Tensor,
+        a_prev: torch.Tensor,
+        state: tuple[list[torch.Tensor], torch.Tensor, torch.Tensor],
+    ) -> tuple[torch.Tensor, tuple[list[torch.Tensor], torch.Tensor, torch.Tensor]]:
+        st_mats, st_tr, st_int = state
+        x = self.in_proj(torch.cat([z_t.float(), a_prev.float()], dim=-1))
+        xm = x
+        nst_mats = []
+        for layer, sm in zip(self.mat_layers, st_mats):
+            xm, nsm = layer.step(xm, sm)
+            nst_mats.append(nsm)
+        y_tr, nst_tr = self.transport.step(x, st_tr)
+        y_int, nst_int = self.integrator.step(x, st_int)
+        aux = self.aux_out(torch.cat([self.norm_tr(y_tr), self.norm_int(y_int)], dim=-1))
+        return xm + aux, (nst_mats, nst_tr, nst_int)
+
+    def forward(
+        self,
+        z_seq: torch.Tensor,
+        a_prev_seq: torch.Tensor,
+        keep: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            x = self.in_proj(torch.cat([z_seq.float(), a_prev_seq.float()], dim=-1))
+            xm = x
+            for layer in self.mat_layers:
+                xm = layer(xm, keep=keep)
+            y_tr = self.transport(x, keep=keep)
+            y_int = self.integrator(x, keep=keep)
+            aux = self.aux_out(torch.cat([self.norm_tr(y_tr), self.norm_int(y_int)], dim=-1))
+            return xm + aux
+
+
 __all__ = [
     "ComplexHouseholderMatrixLayer",
     "ComplexHouseholderMatrixMemory",
@@ -1226,6 +1306,7 @@ __all__ = [
     "PureHouseholderTransportLayer",
     "RotaryHouseholderMatrixLayer",
     "RotaryHouseholderMatrixMemory",
+    "SaryuFullTriStreamMemory",
     "SaryuNestedTriStreamMemory",
     "SaryuTriStreamMemory",
 ]

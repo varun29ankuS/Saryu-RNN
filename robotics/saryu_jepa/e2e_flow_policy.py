@@ -29,6 +29,7 @@ from .householder_plus import (  # noqa: E402
     ComplexHouseholderMatrixMemory,
     ComplexPhaseHouseholderMemory,
     HouseholderMatrixMemory,
+    SaryuFullTriStreamMemory,
     SaryuNestedTriStreamMemory,
     SaryuTriStreamMemory,
 )
@@ -285,6 +286,14 @@ class SaryuE2EFlowJEPA(nn.Module):
                 n_layers=mem_layers,
                 n_heads=mem_heads,
                 slow_stride=4,
+            )
+        elif mem_type == "full_tri_stream":
+            self.memory = SaryuFullTriStreamMemory(
+                latent_dim=d_model,
+                action_dim=action_dim,
+                mem_dim=d_model,
+                n_layers=mem_layers,
+                n_heads=mem_heads,
             )
         elif mem_type == "none":
             self.memory = None

@@ -1,0 +1,55 @@
+# Saryu Stage 8: Matched 45k-Step LIBERO-10 3-Arm Memory Shootout
+# Date: 2026-12-19
+# Suite: libero_10 (10 long-horizon 520-step tasks, 100 live MuJoCo rollouts each)
+# Shared recipe across all 3 arms:
+#   - Vision backbone: Dual FiLM-ResNet-18 @ 128x128, pure fp32 (cnn_fp16=False)
+#   - Action head: 6-layer Rectified Flow Matching, flow_steps=10, replan_every=3, use_te=True
+#   - Auxiliary loss: SADL_WEIGHT=0.0 (disabled for clean apples-to-apples control vs Stage 6)
+#   - Memory history cadence: FIXED train/eval parity (exact 0, stride, 2*stride, ... grid; Claim #45)
+#   - Data & schedule: DEMOS=50/task (500 demos), 45,000 steps, seed=0, single Kaggle T4 GPU
+
+| Arm | Run ID | Trainable Params | Live Success (100 rollouts) | Mean Latency | Effective Hz | Final flow (45k) | Final cos | Final cka | Final z_rank | Wall Clock |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Matrix2D-only (control) | saryu-s8-l10-mat2d | 37.54M | 91.0% (91/100) | 82.53 ms | 36.4 Hz | 0.1778 | 0.777 | 0.843 | 4.4 | 8.86h (6.50h train) |
+| Saryu Tri-Stream | saryu-s8-l10-tristream | 37.45M | 83.0% (83/100) | 77.26 ms | 38.8 Hz | 0.1925 | 0.731 | 0.761 | 2.6 | 9.48h (7.19h train) |
+| Saryu Nested 2-Level (1->4) | saryu-s8-l10-nested | 37.38M | 75.0% (75/100) | 79.91 ms | 37.5 Hz | 0.1994 | 0.627 | 0.805 | 2.1 | 9.40h (6.94h train) |
+
+## Per-Task Breakdown (10 episodes/task)
+- Matrix2D-only (91/100): t0=10, t1=10, t2=8, t3=10, t4=7, t5=10, t6=9, t7=10, t8=7, t9=10
+- Tri-Stream    (83/100): t0=9,  t1=10, t2=6, t3=9,  t4=8, t5=9,  t6=6, t7=9,  t8=8, t9=9
+- Nested 2-Lvl  (75/100): t0=8,  t1=7,  t2=6, t3=10, t4=7, t5=10, t6=5, t7=9,  t8=6, t9=7
+
+## Key Findings & Honest Diagnosis
+1. Train/eval memory-history cadence fix (Claim #45) delivered a massive +16.0 pt gain on the
+   identical 37.54M Matrix2D Stage-6 architecture (75.0% -> 91.0% on LIBERO-10, 6/10 tasks at
+   100%, lowest task 70%, 82.53 ms / 36.4 Hz).
+2. At full 45k convergence (1 seed), plain Matrix2D (91.0%) outperformed parameter-matched
+   Tri-Stream (83.0%, -8.0 pts, though 5.3 ms/plan faster at 77.26 ms / 38.8 Hz and +10% on
+   Matrix2D's two hardest tasks t4 & t8) and Nested 2-Level (75.0%, -16.0 pts).
+3. This reverses the 3,500-step early-regime mini-shootout (where Tri-Stream led 14% vs 2%),
+   reinforcing the standing rule against extrapolating from under-trained runs.
+4. Direct diagnostic signal in the logged metrics:
+   - Late-stage JEPA effective rank tracks final live accuracy monotonically:
+     Matrix2D z_rank=4.4 (91%) > Tri-Stream z_rank=2.6 (83%) > Nested z_rank=2.1 (75%).
+   - Parameter-matching squeezed Matrix2D's associative width inside Tri-Stream and Nested
+     (leaving fewer associative slots for 10 diverse visual scenes), while LIBERO-10 memory
+     sequences are only ~25-50 steps long after hist_stride=8 (giving Nested's stride-4 slow
+     level only ~6-12 updates per episode).
+5. Single seed (seed=0). Multi-seed confirmation on 91% Matrix2D, full-width Matrix2D + auxiliary
+   PureHH/Integrator (without shrinking associative capacity), and a memoryless (none) control
+   remain open.
+
+## Raw Artifact Paths (local scratch)
+- scratch/out_s8_l10_mat2d/results.json
+- scratch/out_s8_l10_tristream/results.json
+- scratch/out_s8_l10_nested/results.json
+
+## Stage-8 Wave 2: Cadence-Fixed Matrix2D on LIBERO-Spatial (2026-12-20)
+- Run ID: saryu-s8-spatial-mat2d (37.54M, identical 45k recipe, seed=0)
+- Live Success (100 rollouts): 91.0% (91/100) vs Stage 6 84.0% (+7.0 pts)
+- Mean Latency: 76.21 ms/plan (39.4 Hz effective, replan_every=3, use_te=True)
+- Final train metrics (45k): flow=0.1940, cos=0.780, cka=0.874, z_rank=1.5
+- Wall Clock: 6.08h total (4.31h train + 1.65h eval)
+- Per-task (10 eps/task): t0=9, t1=10, t2=10, t3=9, t4=10, t5=9, t6=10, t7=6, t8=9, t9=9 (9/10 tasks >= 90%)
+- Raw artifact: scratch/out_s8_spatial_mat2d/results.json
+

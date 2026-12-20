@@ -10,6 +10,7 @@ from robotics.saryu_jepa.householder_plus import (
     ComplexPhaseHouseholderMemory,
     HouseholderMatrixMemory,
     HouseholderTensor3DMemory,
+    SaryuFullTriStreamMemory,
     SaryuNestedTriStreamMemory,
     SaryuTriStreamMemory,
 )
@@ -166,6 +167,52 @@ def test_saryu_nested_tristream_memory_train_equals_step_and_param_budget():
 
     max_err = (y_par - y_seq).abs().max().item()
     assert max_err < 1e-4, f"SaryuNestedTriStream train!=step max_err={max_err}"
+
+
+def test_saryu_full_tristream_step0_identity_parity_and_grads():
+    torch.manual_seed(7)
+    full = SaryuFullTriStreamMemory(latent_dim=256, action_dim=7, mem_dim=256, n_layers=2, n_heads=8)
+    mat = HouseholderMatrixMemory(latent_dim=256, action_dim=7, mem_dim=256, n_layers=2, n_heads=8)
+
+    # Tiny overhead over full-width Matrix2D (<100k params)
+    extra = sum(p.numel() for p in full.parameters()) - sum(p.numel() for p in mat.parameters())
+    assert 0 < extra < 100_000, f"Expected tiny auxiliary overhead, got {extra} params"
+
+    # Share Matrix2D weights -> step-0 output must be bit-for-bit identical to Matrix2D
+    full.in_proj.load_state_dict(mat.in_proj.state_dict())
+    full.mat_layers.load_state_dict(mat.layers.state_dict())
+    full.eval()
+    mat.eval()
+    B, T = 2, 13
+    z = torch.randn(B, T, 256)
+    a = torch.randn(B, T, 7)
+    with torch.no_grad():
+        y_full = full(z, a)
+        y_mat = mat(z, a)
+    assert (y_full - y_mat).abs().max().item() < 1e-6, "Step-0 identity with Matrix2D failed"
+
+    # Perturb aux_out so auxiliary streams are active, then verify train == step parity (<1e-4)
+    with torch.no_grad():
+        full.aux_out.weight.normal_(std=0.05)
+        y_par = full(z, a)
+        st = full.init_state(B, z.device)
+        ys = []
+        for t in range(T):
+            yt, st = full.step(z[:, t], a[:, t], st)
+            ys.append(yt)
+        y_seq = torch.stack(ys, dim=1)
+    max_err = (y_par - y_seq).abs().max().item()
+    assert max_err < 1e-4, f"SaryuFullTriStream train!=step max_err={max_err}"
+
+    # Verify gradients flow through all 3 streams once aux_out is non-zero
+    full.train()
+    loss = full(z, a).pow(2).mean()
+    loss.backward()
+    assert full.aux_out.weight.grad.abs().sum().item() > 0.0
+    assert full.transport.v_proj.weight.grad.abs().sum().item() > 0.0
+    assert full.integrator.proj_x.weight.grad.abs().sum().item() > 0.0
+    assert full.mat_layers[0].proj_q.weight.grad.abs().sum().item() > 0.0
+
 
 
 

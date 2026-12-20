@@ -205,7 +205,7 @@ character-level enwik8, so each design question is settled in hours before anyth
 Predictions are committed before a run and reported whichever way they come out; the same-order
 control in [`evidence/same_order.py`](evidence/same_order.py) is recorded as falsified, because one
 of its 28 scored failures missed the registered tolerance, and it says so.
-[`evidence/CLAIMS.md`](evidence/CLAIMS.md) is the ledger of every claim this project has made — 48
+[`evidence/CLAIMS.md`](evidence/CLAIMS.md) is the ledger of every claim this project has made — 49
 so far, most of them retracted or corrected — with what caught each one. A test that decided nothing is recorded as
 void rather than negative, so it is not later miscounted as evidence.
 
@@ -302,39 +302,45 @@ visuomotor robot control on all four **LIBERO** 3D MuJoCo manipulation suites (`
 
 **Live 3D MuJoCo Results (100 rollouts/suite, 400 total; 50 demos/task on LIBERO, zero robotics pretraining — uses pretrained general-purpose ImageNet ResNet + frozen DINOv3/SigLIP, 1× T4, pure `fp32`; total inference footprint ~37.5M trainable policy + ~195M frozen DINOv3/SigLIP encoders):**
 
-| Suite | Saryu Stage 5 (1D Vector HH, 36.0M) | Saryu Stage 6 (2D Matrix HH, 37.5M, `replan=3, TE`) | Saryu Stage 6 (`replan=6, no TE`) | OpenVLA 7B (186× larger, 970k pretrain) | Octo-Base (800k pretrain) |
+| Suite | Saryu Stage 6 (`37.5M`, pre-cadence-fix) | Saryu Stage 8 (`37.5M`, cadence-fixed, `replan=3, TE`) | Saryu Stage 6 (`replan=6, no TE`) | OpenVLA 7B (186× larger) | SmolVLA 450M |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **LIBERO-Goal** | — | **90.0%** (`80.2 ms` / `37.4 Hz`) | **90.0%** (`75.2 ms` / **79.8 Hz**) | 79.2% | 84.6% |
-| **LIBERO-Spatial** | 86.0% (`59.2 ms` / `101 Hz`) | 84.0% (`76.2 ms` / `39.4 Hz`) | **85.0%** (`74.8 ms` / **80.2 Hz**) | 84.7% | 78.9% |
-| **LIBERO-Object** | 87.0% (`57.5 ms` / `104 Hz`) | **83.0%** (`77.1 ms` / `38.9 Hz`) | 82.0% (`81.0 ms` / **74.1 Hz**) | 88.4% | 85.7% |
-| **LIBERO-10 (Long)** | 48.0% (`55.4 ms` / `108 Hz`) | **75.0%** (`80.6 ms` / `37.2 Hz`) | 64.0% (`76.4 ms` / **78.5 Hz**) | 53.7% | 51.1% |
-| **4-Suite Mean** | — | **83.0%** (best-per-suite: **84.5%**) | 80.3% (**~78 Hz**) | 76.5% | 75.1% |
+| **LIBERO-Goal** | **90.0%** (`80.2 ms` / `37.4 Hz`) | *pending* | **90.0%** (`75.2 ms` / **79.8 Hz**) | 79.2% | 92% |
+| **LIBERO-Spatial** | 84.0% (`76.2 ms` / `39.4 Hz`) | **91.0%** (`76.2 ms` / `39.4 Hz`) | 85.0% (`74.8 ms` / **80.2 Hz**) | 84.7% | 90% |
+| **LIBERO-Object** | 83.0% (`77.1 ms` / `38.9 Hz`) | *pending* | 82.0% (`81.0 ms` / **74.1 Hz**) | 88.4% | 96% |
+| **LIBERO-10 (Long)** | 75.0% (`80.6 ms` / `37.2 Hz`) | **91.0%** (`82.5 ms` / `36.4 Hz`) | 64.0% (`76.4 ms` / **78.5 Hz**) | 53.7% | 71% |
+| **4-Suite Mean** | **83.0%** | **88.8%** *(mixed w/ S6 Goal & Object)* | 80.3% (**~78 Hz**) | 76.5% | 87.3% |
 
 **What is verified vs. what is still open:**
-- **Memory ablation (LIBERO-10):** Swapping 1D Vector Householder → 2D Matrix-State Householder
-  (+ 6-layer flow, 45k steps) jumped LIBERO-10 from **48.0% → 75.0% (+27 pts)**, with all 10/10
-  long-horizon tasks ≥ 50%. Earlier matched frozen-vision controls (`saryu_flow_jepa_libero10.txt`,
-  `saryu_flow_jepa_libero10_v3.txt`) showed 2.0×–2.67× higher live LIBERO-10 success with Saryu
-  memory vs. memoryless Flow-JEPA.
+- **Stage-8 train/eval memory-history cadence fix (`CLAIMS.md` #45):** Aligning the training memory
+  history grid (`0, stride, 2*stride, ...`) to match live eval lifted the identical `37.54M`
+  `Matrix2D` Stage-6 model from **75.0% → 91.0% (+16.0 pts)** on `LIBERO-10` (6/10 tasks at `100%`,
+  floor `70%`) and **84.0% → 91.0% (+7.0 pts)** on `LIBERO-Spatial` (9/10 tasks ≥ `90%`).
+  A 2nd seed on `LIBERO-10` is currently running.
+- **Stage-8 matched 3-arm memory shootout on `LIBERO-10` (`45k` steps, `seed=0`, `evidence/results/saryu_s8_tristream_libero10.txt`):**
+  Plain `Matrix2D` (`37.54M`, **91.0%**, `82.5 ms`) outperformed parameter-matched `Tri-Stream`
+  (`37.45M`, **83.0%**, `77.3 ms`, faster and +10% on `t4`/`t8`) and `Nested 2-Level` (`37.38M`,
+  **75.0%**, `79.9 ms`). Late-stage JEPA `z_rank` dropped monotonically (`4.4 → 2.6 → 2.1`) as
+  `Matrix2D` width was shrunk to fit the parameter cap. `SaryuFullTriStreamMemory` (full-width
+  `Matrix2D` + zero-init lightweight residual `PureHH` & `LeakyIntegrator`, `+0.2%` params) is now
+  wired and unit-tested (`tests/test_householder_upgrades.py`).
+- **Honest negative (Stage 7):** Scaling to `57.8M` Dual `ResNet-34@160` + `CNN_FP16` regressed
+  `LIBERO-Object` (`64%`) and `LIBERO-10` (`67%`), so Stage 8 stayed with lean `37.5M ResNet-18@128`
+  pure `fp32` ([`evidence/results/saryu_s7_resnet34_libero.txt`](evidence/results/saryu_s7_resnet34_libero.txt)).
 - **Closed-loop vs. open-loop ablation:** Disabling temporal ensembling (`replan=6, use_te=False`)
   doubles effective control speed (`~38 Hz → ~78 Hz`) with zero loss on short-horizon suites
   (`Goal` 90%, `Spatial` 85%, `Object` 82%), but drops 520-step `LIBERO-10` by **−11.0 pts**
   (`75% → 64%`), confirming tighter closed-loop replanning matters on long-horizon contact tasks.
 - **Caveats:** Results above are single training seed per suite (100 rollouts each across 10 tasks);
-  multi-seed error bars are not yet run. All raw logs and per-task breakdowns are in
-  [`evidence/results/saryu_s6_matrix_flow_libero.txt`](evidence/results/saryu_s6_matrix_flow_libero.txt)
-  and [`evidence/results/saryu_e2e_flow_libero.txt`](evidence/results/saryu_e2e_flow_libero.txt).
-- **In progress (Stage 7):** Code in `robotics/saryu_jepa/` now supports `160×160` native rendering,
-  GroupNorm `ResNet-34` (`202` spatial tokens), CNN-only `fp16` autocast, and `SADLSupplyDemandLoss`
-  pre-projector collapse guard (`tests/test_saryu_e2e_flow.py`, `tests/test_saryu_jepa.py`).
-- **Dual-Stream Transport + Association (`evidence/dual_transport_verify.py`):** On joint
-  non-abelian $S_3$ (12 steps, order-sensitive) + static fact recall (48-way, 2 seeds), separating
-  pure orthogonal Householder transport (`g = 0`, zero additive write) in parallel with 2D Matrix
-  memory (`33.5k` params) reaches **99.8% joint** (`99.9%` $S_3$, `99.9%` facts, **100.0%** exact
-  on reversed non-commuting pairs) vs. parameter-larger `Matrix2D` (`25.4%` joint, `0.2%` reversed
-  pairs) and `GRU` (`7.4%` joint, `0.0%` reversed pairs)
-  ([`evidence/results/dual_transport_verify.txt`](evidence/results/dual_transport_verify.txt)).
-  Embodied LIBERO-10 comparison against `Matrix2D`-only is queued next.
+  multi-seed replication and a matched memoryless (`none`) control at 45k are in progress.
+- **Tri-Stream & Nested Hierarchical State Tracking (`evidence/tristream_verify.py`, `evidence/nested3_tristream.py`):**
+  On synthetic CPU benchmarks combining interleaved non-abelian $S_3$ / $S_4$ composition + static
+  fact recall + continuous integration (`22k–33k` params), separating pure orthogonal Householder
+  transport (`g = 0`), a leaky integrator, and 2D Matrix memory reaches **99.6–100.0%** (100% on
+  unseen reversed non-commuting pairs, 8×–16× length extrapolation) where `Matrix2D` (`16–50%`) and
+  `GRU` (`7%`) collapse. Adding per-stream `RMSNorm` at inter-level boundaries stabilizes macro-state
+  tracking out to 16× length (`T=384`) across 2-level and 3-level nested models
+  ([`evidence/results/boundary_norm_control.txt`](evidence/results/boundary_norm_control.txt),
+  [`evidence/results/nested3_tristream.txt`](evidence/results/nested3_tristream.txt)).
 
 ## Quickstart
 
