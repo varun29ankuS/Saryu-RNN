@@ -12,6 +12,7 @@ Breaks the frozen-vision 33% ceiling by combining:
 from __future__ import annotations
 
 import glob
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -394,6 +395,7 @@ def eval_e2e_mujoco(
     use_te: bool = True,
     seed: int = 1000,
     img_size: int = 128,
+    amp_fp16: bool = False,
 ) -> dict[str, Any]:
     from libero.libero import benchmark, get_libero_path
     from libero.libero.envs import OffScreenRenderEnv
@@ -441,17 +443,23 @@ def eval_e2e_mujoco(
                     st_norm = torch.from_numpy(((st - st_mean) / st_std)[None]).to(device)
 
                     t0 = time.perf_counter()
-                    _, pooled = extractor(av, wr)
+                    use_amp = amp_fp16 and device.type == "cuda"
+                    with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                        _, pooled = extractor(av, wr)
                     z_t = model.encode_compact(pooled, st_norm)
                     if need_mem:
                         s_t, mem_state = model.memory.step(z_t, prev_act, mem_state)
 
                     if need_plan:
-                        vis_tok = model.encode_live_vision(av, wr, e_pool)
-                        m_hat, _ = model.tangent_head(z_t, e_pool, s_t=s_t, detach_state=True)
+                        vis_tok = model.encode_live_vision(av, wr, e_pool, cnn_fp16=use_amp)
+                        m_hat = (
+                            model.tangent_head(z_t, e_pool, s_t=s_t, detach_state=True)[0]
+                            if model.tangent_head is not None else None
+                        )
                         ctx, ctx_mask = model.build_context(vis_tok, e_seq, e_mask, st_norm, s_t, m_hat)
-                        cond = z_t + m_hat + (s_t if s_t is not None else 0.0)
-                        chunk_norm = model.sample_chunk(ctx, ctx_mask, cond, n_steps=flow_steps)[0].cpu().numpy()
+                        cond = z_t + (m_hat if m_hat is not None else 0.0) + (s_t if s_t is not None else 0.0)
+                        with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                            chunk_norm = model.sample_chunk(ctx, ctx_mask, cond, n_steps=flow_steps)[0].float().cpu().numpy()
                         chunk = np.clip(chunk_norm * ac_std + ac_mean, -1.0, 1.0)
                         if device.type == "cuda":
                             torch.cuda.synchronize()
@@ -522,12 +530,21 @@ def main() -> None:
     img_size = int(os.environ.get("IMG_SIZE", "128"))
     sadl_weight = float(os.environ.get("SADL_WEIGHT", "0.0"))
     cnn_fp16 = os.environ.get("CNN_FP16", "0").strip().lower() in ("1", "true", "yes")
+    amp_fp16 = os.environ.get("AMP_FP16", "0").strip().lower() in ("1", "true", "yes")
+    eval_fp16 = os.environ.get("EVAL_FP16", "0").strip().lower() in ("1", "true", "yes")
+    freeze_early_vis = os.environ.get("FREEZE_EARLY_VIS", "0").strip().lower() in ("1", "true", "yes")
     use_te = os.environ.get("USE_TE", "1").strip().lower() in ("1", "true", "yes")
     demos = int(os.environ.get("DEMOS", "50"))
     steps = int(os.environ.get("STEPS", "45000"))
     bs = int(os.environ.get("BS", "64"))
     lr_vis = float(os.environ.get("LR_VIS", "1e-4"))
     lr_head = float(os.environ.get("LR_HEAD", "3e-4"))
+    d_model = int(os.environ.get("D_MODEL", "256"))
+    n_heads = int(os.environ.get("N_HEADS", "8"))
+    mem_heads = int(os.environ.get("MEM_HEADS", "8"))
+    use_jepa = os.environ.get("USE_JEPA", "1").strip().lower() in ("1", "true", "yes")
+    xview_weight = float(os.environ.get("XVIEW_WEIGHT", "0.0"))
+    flow_steps = int(os.environ.get("FLOW_STEPS", "10"))
     n_flow_layers = int(os.environ.get("FLOW_LAYERS", "6"))
     hist_stride = int(os.environ.get("HIST_STRIDE", "4"))
     replan_every = int(os.environ.get("REPLAN", "3"))
@@ -562,16 +579,24 @@ def main() -> None:
 
     model = SaryuE2EFlowJEPA(
         hist_vis_dim=768, proprio_dim=8, text_dim=768, action_dim=7, chunk_steps=10,
-        d_model=256, n_flow_layers=n_flow_layers, n_heads=8, mem_type=mem_type,
-        mem_layers=2, mem_heads=8, mem_chunk=8, pretrained_vision=True,
-        vision_backbone=vision_backbone, img_size=img_size,
+        d_model=d_model, n_flow_layers=n_flow_layers, n_heads=n_heads, mem_type=mem_type,
+        mem_layers=2, mem_heads=mem_heads, mem_chunk=8, pretrained_vision=True,
+        vision_backbone=vision_backbone, img_size=img_size, use_jepa=use_jepa,
         w_lex=w_lex, u_act=u_act,
     ).to(device)
+    if freeze_early_vis:
+        for cam in (model.cam_av, model.cam_wr):
+            for sub_name in ("stem", "layer1", "layer2"):
+                sub = getattr(cam, sub_name, None)
+                if sub is not None:
+                    for p in sub.parameters():
+                        p.requires_grad_(False)
     ema = ModelEMA(model, decay=0.999)
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(
         f"Model: SaryuE2EFlowJEPA(mem={mem_type}, vis={vision_backbone}@{img_size}, "
-        f"flow={n_flow_layers}L, sadl={sadl_weight}, cnn_fp16={cnn_fp16}, use_te={use_te}, replan={replan_every}) "
+        f"flow={n_flow_layers}L, sadl={sadl_weight}, cnn_fp16={cnn_fp16}, amp_fp16={amp_fp16}, "
+        f"freeze_early={freeze_early_vis}, use_te={use_te}, replan={replan_every}) "
         f"| {n_train/1e6:.2f}M trainable | device={device}",
         flush=True,
     )
@@ -579,13 +604,18 @@ def main() -> None:
     sigreg = SIGReg(num_proj=512, knots=17, weight=0.05).to(device)
     sadl = SADLSupplyDemandLoss(weight=sadl_weight).to(device) if sadl_weight > 0.0 else None
     opt = torch.optim.AdamW(model.vision_param_groups(lr_vis, lr_head), weight_decay=1e-4)
-    scaler = torch.amp.GradScaler("cuda", enabled=(cnn_fp16 and device.type == "cuda"))
+    use_amp = (cnn_fp16 or amp_fp16) and (device.type == "cuda")
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     base_lrs = [lr_vis, lr_head]
 
     history = []
     model.train()
     t0 = time.time()
     bad_steps = 0
+    pool_exec = ThreadPoolExecutor(max_workers=1)
+    next_fut = pool_exec.submit(
+        sample_e2e_batch, episodes, txt_pool_map, txt_seq_map, txt_mask_map, bs, 10, hist_stride, 100, rng
+    )
     for step in range(steps):
         warm = max(500, int(0.04 * steps))
         if step < warm:
@@ -596,9 +626,11 @@ def main() -> None:
         for pg, blr in zip(opt.param_groups, base_lrs):
             pg["lr"] = blr * mult
 
-        batch = sample_e2e_batch(
-            episodes, txt_pool_map, txt_seq_map, txt_mask_map, bs, 10, hist_stride, 100, rng
-        )
+        batch = next_fut.result()
+        if step + 1 < steps:
+            next_fut = pool_exec.submit(
+                sample_e2e_batch, episodes, txt_pool_map, txt_seq_map, txt_mask_map, bs, 10, hist_stride, 100, rng
+            )
         av_img = augment_live_images(batch["av_img"].to(device, non_blocking=True), pad=4)
         wr_img = augment_live_images(batch["wr_img"].to(device, non_blocking=True), pad=4)
         pool_curr = batch["pool_curr"].to(device, non_blocking=True).float()
@@ -627,23 +659,31 @@ def main() -> None:
             s_seq = model.memory(z_hist.detach(), aprev_hist, keep=keep)
             s_t = s_seq[b_idx, last_idx]
 
-        # JEPA tangent alignment + SIGReg + optional SADL pre-projector guard
-        dz = z_next - z_t
-        m_hat, v_sem = model.tangent_head(z_t, txt_pool, s_t=s_t, detach_state=True)
-        t_dict = tangent_hybrid_loss(
-            pred_m=m_hat, target_dz=dz.detach(), sem_fiber=v_sem,
-            w_cos=1.0, w_l1=1.0, w_norm=0.5, w_cka=0.4, w_pair=0.3,
-        )
+        # JEPA tangent alignment (when enabled) + SIGReg + optional SADL / Cross-View JEPA
+        if model.tangent_head is not None:
+            dz = z_next - z_t
+            m_hat, v_sem = model.tangent_head(z_t, txt_pool, s_t=s_t, detach_state=True)
+            t_dict = tangent_hybrid_loss(
+                pred_m=m_hat, target_dz=dz.detach(), sem_fiber=v_sem,
+                w_cos=1.0, w_l1=1.0, w_norm=0.5, w_cka=0.4, w_pair=0.3,
+            )
+            loss_jepa = 0.15 * t_dict["loss"]
+        else:
+            m_hat = None
+            t_dict = {"cos": torch.zeros((), device=device), "cka": torch.zeros((), device=device)}
+            loss_jepa = torch.zeros((), device=device)
         loss_reg = sigreg(z_t)
         loss_sadl = sadl(h_t, z_t) if sadl is not None else torch.zeros((), device=device)
 
-        # End-to-end FiLM-ResNet vision tokens + Masked SigLIP + Rectified Flow
-        vis_tok = model.encode_live_vision(av_img, wr_img, txt_pool, cnn_fp16=cnn_fp16)
+        # End-to-end FiLM vision tokens + Masked SigLIP + Rectified Flow + optional Cross-View JEPA
+        vis_tok = model.encode_live_vision(av_img, wr_img, txt_pool, cnn_fp16=(cnn_fp16 or amp_fp16))
+        loss_xview = xview_weight * model.cross_view_jepa_loss(vis_tok) if xview_weight > 0.0 else torch.zeros((), device=device)
         ctx, ctx_mask = model.build_context(vis_tok, txt_seq, txt_mask, st_t, s_t, m_hat)
-        cond = z_t + m_hat + (s_t if s_t is not None else 0.0)
-        loss_flow = model.flow_matching_loss(act_chunk, ctx, ctx_mask, cond)
+        cond = z_t + (m_hat if m_hat is not None else 0.0) + (s_t if s_t is not None else 0.0)
+        with torch.amp.autocast("cuda", dtype=torch.float16, enabled=(amp_fp16 and device.type == "cuda")):
+            loss_flow = model.flow_matching_loss(act_chunk, ctx, ctx_mask, cond)
 
-        loss = loss_flow + 0.15 * t_dict["loss"] + loss_reg + loss_sadl
+        loss = loss_flow.float() + loss_jepa + loss_reg + loss_sadl + loss_xview
         if not torch.isfinite(loss):
             bad_steps += 1
             print(f"[WARN step {step+1}] non-finite loss ({loss.item()}); skipping ({bad_steps}/5)", flush=True)
@@ -689,6 +729,7 @@ def main() -> None:
                 flush=True,
             )
 
+    pool_exec.shutdown(wait=False)
     ckpt_path = out_dir / f"saryu_e2e_flow_{mem_type}.pt"
     torch.save({
         "mem_type": mem_type, "suite": suite, "vision_backbone": vision_backbone,
@@ -704,7 +745,7 @@ def main() -> None:
     ev = eval_e2e_mujoco(
         ema.shadow, extractor, siglip, suite, st_mean, st_std, ac_mean, ac_std, n_ep,
         device=device, hist_stride=hist_stride, replan_every=replan_every,
-        flow_steps=10, use_te=use_te, img_size=img_size,
+        flow_steps=flow_steps, use_te=use_te, img_size=img_size, amp_fp16=eval_fp16,
     )
     res = {
         "mem_type": mem_type, "suite": suite, "vision_backbone": vision_backbone,

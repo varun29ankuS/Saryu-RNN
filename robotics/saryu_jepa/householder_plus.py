@@ -24,6 +24,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from saryu.model import SaryuV3Block, chunkwise
+
 
 class _RMSNorm(nn.Module):
     def __init__(self, dim: int, eps: float = 1e-6) -> None:
@@ -298,21 +300,16 @@ class HouseholderMatrixLayer(nn.Module):
             q_all = F.normalize(F.silu(self.proj_q(h)).view(B, T, self.n_heads, self.dh), dim=-1, eps=1e-6)
             k_all = F.normalize(F.silu(self.proj_k(h)).view(B, T, self.n_heads, self.dh), dim=-1, eps=1e-6)
             v_all = F.silu(self.proj_v(h)).view(B, T, self.n_heads, self.dh)
-            b_all = 2.0 * torch.sigmoid(self.proj_beta(h)).unsqueeze(-1)
-            a_all = torch.sigmoid(self.proj_decay(h)).view(B, T, self.n_heads, 1, 1)
+            b_all = 2.0 * torch.sigmoid(self.proj_beta(h))                             # [B, T, H]
+            a_all = torch.sigmoid(self.proj_decay(h)).unsqueeze(-1).expand(B, T, self.n_heads, self.dh)
             g_all = F.silu(self.proj_gate(h)).view(B, T, self.n_heads, self.dh)
+            if keep is not None:
+                m = keep[:, :, None].float()
+                b_all = b_all * m
+                a_all = a_all * m.unsqueeze(-1) + (1.0 - m.unsqueeze(-1))
 
-            S = self.init_state(B, x_seq.device)
-            ys = []
-            for t in range(T):
-                y_t, S_new = self._step_core(S, q_all[:, t], k_all[:, t], v_all[:, t], b_all[:, t], a_all[:, t])
-                if keep is not None:
-                    m = keep[:, t].view(B, 1, 1, 1).float()
-                    S = m * S_new + (1.0 - m) * S
-                else:
-                    S = S_new
-                ys.append(y_t)
-            y_seq = torch.stack(ys, dim=1)  # [B, T, H, dh]
+            # Exact chunk-parallel delta-Householder solve (matches step() to float precision)
+            y_seq = SaryuV3Block._recall_chunk(q_all, k_all, v_all, b_all, b_all, a_all, chunk=16)
             gated = (self.head_norm(y_seq) * g_all).reshape(B, T, self.mem_dim)
             return x_seq.float() + self.out_proj(gated)
 
@@ -952,17 +949,16 @@ class PureHouseholderTransportLayer(nn.Module):
             xf = x_seq.float()
             u_all = F.normalize(self.v_proj(xf).view(B, T, self.n_heads, self.n_refl, self.dh), dim=-1, eps=1e-6)
             b_all = 1.0 - torch.cos(self.b_proj(xf).view(B, T, self.n_heads, self.n_refl))
-            s = self.init_state(B, x_seq.device)
-            outs = []
-            for t in range(T):
-                s_new = self._step_core(s, u_all[:, t], b_all[:, t])
-                if keep is not None:
-                    m = keep[:, t].view(B, 1, 1).float()
-                    s = m * s_new + (1.0 - m) * s
-                else:
-                    s = s_new
-                outs.append(s.reshape(B, self.mem_dim))
-            return self.out_proj(torch.stack(outs, dim=1))
+            if keep is not None:
+                b_all = b_all * keep[:, :, None, None].float()
+            uf = u_all.permute(0, 2, 1, 3, 4).reshape(B * self.n_heads, T, self.n_refl, self.dh)
+            bf = b_all.permute(0, 2, 1, 3).reshape(B * self.n_heads, T, self.n_refl)
+            af = torch.ones(B * self.n_heads, T, device=xf.device, dtype=torch.float32)
+            bbf = torch.zeros(B * self.n_heads, T, self.dh, device=xf.device, dtype=torch.float32)
+            h0 = self.init_state(B, xf.device).reshape(B * self.n_heads, self.dh)
+            s = chunkwise(h0, uf, bf, af, bbf, C=16)
+            s = s.view(B, self.n_heads, T, self.dh).permute(0, 2, 1, 3).reshape(B, T, self.mem_dim)
+            return self.out_proj(s)
 
 
 class ContinuousLeakyIntegratorLayer(nn.Module):

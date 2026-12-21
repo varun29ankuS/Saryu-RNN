@@ -53,3 +53,24 @@
 - Per-task (10 eps/task): t0=9, t1=10, t2=10, t3=9, t4=10, t5=9, t6=10, t7=6, t8=9, t9=9 (9/10 tasks >= 90%)
 - Raw artifact: scratch/out_s8_spatial_mat2d/results.json
 
+## Stage-8 Wave 2: 2-Seed Replication of Matrix2D on LIBERO-10 (2026-12-20)
+- Run ID: saryu-s8-l10-mat2d-s1 (37.54M, identical 45k recipe, seed=1)
+- Live Success (100 rollouts): 86.0% (86/100)
+- Mean Latency: 76.37 ms/plan (39.3 Hz effective, replan_every=3, use_te=True)
+- Final train metrics (45k): flow=0.2060, cos=0.755, cka=0.889, z_rank=2.6
+- Wall Clock: 8.29h total (6.09h train + 2.15h eval)
+- Per-task (10 eps/task): t0=10, t1=10, t2=5, t3=10, t4=8, t5=10, t6=10, t7=8, t8=6, t9=9
+- 2-seed LIBERO-10 summary (seed=0: 91.0%, seed=1: 86.0%): 88.5% +/- 2.5% (177/200 live rollouts, +13.5 pts over Stage 6 75.0%)
+- Raw artifact: scratch/out_s8_l10_mat2d_s1/results.json
+
+## Stage-8 Wave 3: Saryu-Turbo 45k (<5M Trainable + Chunk-Parallel + AMP_FP16) on LIBERO-10 (2026-12-21)
+- Run ID: saryu-s8-turbo-l10-45k (4.90M trainable / 5.59M total, resnet18_pruned_shared L1-3 with L1-2 frozen, rank-16 FiLM, d=160, 4L flow, full_tri_stream, use_jepa=0, xview_w=0.1, chunk-parallel _recall_chunk & chunkwise, AMP_FP16=1 train, EVAL_FP16=0 fp32 eval, flow_steps=5, seed=0)
+- Live Success (100 rollouts): 61.0% (61/100) -- beats 7B OpenVLA (53.7%, +7.3 pts) & 93M Octo (51.1%, +9.9 pts) with 4.90M trainable params
+- Mean Latency: 35.74 ms/plan (83.9 Hz effective at tight replan_every=3, use_te=True -- 2.31x faster than 37.5M Stage 8)
+- Training Wall Clock (45k steps on 1x T4): 1.98h (7117s, 158s/1k -- 3.28x faster than 37.5M Matrix2D, 3.63x faster than Tri-Stream)
+- Final train metrics (45k): flow=0.2104, z_rank=6.6 (zero rank collapse)
+- Per-task (10 eps/task): t0=3, t1=8, t2=6, t3=9, t4=5, t5=9, t6=7, t7=3, t8=3, t9=8 (all 10/10 tasks >= 30%, 5/10 tasks 70-90%)
+- Raw artifact: scratch/out_s8_turbo_l10_45k/results.json
+
+
+

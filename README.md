@@ -307,15 +307,23 @@ visuomotor robot control on all four **LIBERO** 3D MuJoCo manipulation suites (`
 | **LIBERO-Goal** | **90.0%** (`80.2 ms` / `37.4 Hz`) | *pending* | **90.0%** (`75.2 ms` / **79.8 Hz**) | 79.2% | 92% |
 | **LIBERO-Spatial** | 84.0% (`76.2 ms` / `39.4 Hz`) | **91.0%** (`76.2 ms` / `39.4 Hz`) | 85.0% (`74.8 ms` / **80.2 Hz**) | 84.7% | 90% |
 | **LIBERO-Object** | 83.0% (`77.1 ms` / `38.9 Hz`) | *pending* | 82.0% (`81.0 ms` / **74.1 Hz**) | 88.4% | 96% |
-| **LIBERO-10 (Long)** | 75.0% (`80.6 ms` / `37.2 Hz`) | **91.0%** (`82.5 ms` / `36.4 Hz`) | 64.0% (`76.4 ms` / **78.5 Hz**) | 53.7% | 71% |
-| **4-Suite Mean** | **83.0%** | **88.8%** *(mixed w/ S6 Goal & Object)* | 80.3% (**~78 Hz**) | 76.5% | 87.3% |
+| **LIBERO-10 (Long)** | 75.0% (`80.6 ms` / `37.2 Hz`) | **88.5% ± 2.5%** *(2 seeds: `91%`/`86%`, `79.4 ms` / `37.8 Hz`)* | 64.0% (`76.4 ms` / **78.5 Hz**) | 53.7% | 71% |
+| **4-Suite Mean** | **83.0%** | **88.1%** *(mixed w/ S6 Goal & Object)* | 80.3% (**~78 Hz**) | 76.5% | 87.3% |
 
 **What is verified vs. what is still open:**
 - **Stage-8 train/eval memory-history cadence fix (`CLAIMS.md` #45):** Aligning the training memory
   history grid (`0, stride, 2*stride, ...`) to match live eval lifted the identical `37.54M`
-  `Matrix2D` Stage-6 model from **75.0% → 91.0% (+16.0 pts)** on `LIBERO-10` (6/10 tasks at `100%`,
-  floor `70%`) and **84.0% → 91.0% (+7.0 pts)** on `LIBERO-Spatial` (9/10 tasks ≥ `90%`).
-  A 2nd seed on `LIBERO-10` is currently running.
+  `Matrix2D` Stage-6 model from **75.0% → 88.5% ± 2.5%** across 2 seeds on `LIBERO-10` (`91%` /
+  `86%`, `177/200` rollouts, `+13.5 pts` over Stage 6) and **84.0% → 91.0% (+7.0 pts)** on
+  `LIBERO-Spatial` (9/10 tasks ≥ `90%`, `76.2 ms` / `39.4 Hz`).
+- **Stage-8 `<5M` & chunk-parallel speed ablation (`Saryu-Turbo`, `4.90M` trainable / `5.59M` total):**
+  Dropping `ResNet-18` `layer4` (`16.8M`), compressing FiLM to rank-16, sharing `layer1–3` across
+  cameras, replacing sequential memory loops with exact chunk-parallel kernels (`_recall_chunk` +
+  `chunkwise`), and adding `AMP_FP16` training + async prefetch cut 45k `LIBERO-10` training time
+  **3.28×–3.63× (`7.19h → 1.98h` on 1× T4)** and inference latency **2.31× (`82.5 ms → 35.7 ms` /
+  `83.9 Hz` at tight `replan=3, TE`)**, reaching **61.0% (`61/100`)** on `LIBERO-10` — ahead of 7B
+  OpenVLA (`53.7%`) and 93M Octo (`51.1%`) with `4.90M` trainable parameters (1 seed; full `d=256`
+  `6L` flow sweet spot `~11.5M` queued next).
 - **Stage-8 matched 3-arm memory shootout on `LIBERO-10` (`45k` steps, `seed=0`, `evidence/results/saryu_s8_tristream_libero10.txt`):**
   Plain `Matrix2D` (`37.54M`, **91.0%**, `82.5 ms`) outperformed parameter-matched `Tri-Stream`
   (`37.45M`, **83.0%**, `77.3 ms`, faster and +10% on `t4`/`t8`) and `Nested 2-Level` (`37.38M`,
