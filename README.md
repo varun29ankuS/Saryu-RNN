@@ -49,7 +49,8 @@ Standard attention grows its KV cache linearly with context length $T$; standard
 | SmolVLA *(reported)* | `450M` / `450M` | LeRobot pretrain + FT | `90%` | `96%` | `92%` | `71%` | `15–30 Hz` (4090) |
 | **Saryu Stage 6** *(pre-cadence-fix)* | `37.5M` / `~232M` | Per-suite scratch (1 seed, `100` eps) | `84.0%` | `83.0%` | `90.0%` | `75.0%` | `37–39 Hz` (T4) · `74–80 Hz` (`replan=6`) |
 | **Saryu Stage 8** *(cadence-fixed)* | **`37.5M`** / `~232M` | Per-suite scratch (`2` seeds L10, `1` Spatial) | **`91.0%`** | *pending* | *pending* | **`88.5% ± 2.5%`** | **`36–39 Hz`** (T4, `fp32`) |
-| **Saryu-Turbo** *(pruned + chunk-par)* | **`4.90M`** / `~201M` | Per-suite scratch (1 seed, `100` eps) | — | — | — | **`61.0%`** | **`83.9 Hz`** (`35.7 ms`, T4) |
+| **Saryu-SweetSpot** *(pruned + chunk-par)* | **`11.9M`** / `~207M` | Per-suite scratch (1 seed, `50` eps, `2.67h` train) | — | — | — | **`72.0%`** | **`39.3 Hz`** (`76.4 ms`, T4) |
+| **Saryu-Turbo** *(pruned + chunk-par)* | **`4.90M`** / `~201M` | Per-suite scratch (1 seed, `100` eps, `1.98h` train) | — | — | — | **`61.0%`** | **`83.9 Hz`** (`35.7 ms`, T4) |
 
 > **Comparability note:** External baseline scores and speeds are taken from their published papers/reports and were **not** re-run under our harness; protocols differ in rollout counts (ours: 10 episodes/task = 100/suite; some VLA papers use 50/task), action chunking, pretraining corpora, and GPU class (A100/4090 vs. free T4). Top fine-tuned 3B–7B VLAs (`OpenVLA-OFT`, `π₀`) reach `~94–97%` across suites. Saryu's numbers should be read as compact, zero-robot-pretraining baselines rather than direct apples-to-apples leaderboard claims.
 
