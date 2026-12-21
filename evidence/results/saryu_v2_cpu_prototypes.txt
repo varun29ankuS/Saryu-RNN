@@ -1,0 +1,33 @@
+# Saryu v2 CPU Prototypes: Event-Driven Clock, System-2 Latent Rollout, and Online Fast-Weight Adaptation
+# Date: 2026-12-21
+# Status: Clean 2-seed CPU proofs of concept ONLY; embodied robotics transfer remains untested.
+
+## 1. Event-Driven Surprise-Gated PureHH vs Fixed-Stride Nested (evidence/saryu_v2_event_driven.py)
+# Task: Irregular-timing non-abelian S3 events amid drifting noisy idle frames (chance = 16.7%).
+# Train: T=32 (20% event rate) | Eval: T=32 (1x) and T=128 (4x length, 10% event rate, 2x sparser).
+# Mechanism: Learned surprise gate p_t = sigmoid(W [x_t, x_t - x_{t-1}]) passed as keep=p_t into
+#            exact chunk-parallel PureHouseholderTransportLayer; hard-skipped (p_t < 0.2) at eval.
+# 2-seed mean:
+| Architecture               | Params | T=32 (1x) | T=128 (4x) | Steps Run @4x |
+|----------------------------|--------|-----------|------------|---------------|
+| Fixed-Stride Nested (1->4) |  7.5k  |    55.4%  |     66.4%  |        25.0%  |
+| Flat PureHH (every step)   |  4.1k  |   100.0%  |    100.0%  |       100.0%  |
+| Event-Driven Surprise-Gate |  5.2k  |   100.0%  |    100.0%  |        42.0%  |
+
+## 2. System-2 Test-Time Latent Rollout in PureHH (evidence/saryu_v2_rollout_ttt.py, Experiment A)
+# Task: 24-state non-abelian S4 planning to unseen longer goals (distance 3..5).
+# 2-seed mean:
+- System 1 (Reactive policy trained on d=1..2):    44.2% on unseen d=3..5
+- System 2 (PureHH Test-Time Latent Rollout BFS): 100.0% on unseen d=3..5 (zero env calls during search)
+
+## 3. Online Test-Time Adaptation via Matrix2D Fast Weights (evidence/saryu_v2_rollout_ttt.py, Experiment B)
+# Task: Brand-new unseen 8D orthogonal control remapping per episode, K=12 in-episode feedback steps,
+#       100% frozen network weights (zero backprop at test time).
+# 2-seed mean:
+- Frozen Policy (no online fast weights):          cosine = +0.259 (chance = 0.000)
+- Matrix2D Online Fast-Weight Adaptation (frozen): cosine = +0.850 (1.000 = exact)
+
+## Caveats
+- All three results are small-scale (2 seeds, synthetic CPU benchmarks).
+- Embodied transfer (irregular-event robotics, LIBERO-PRO OOD remapping/perturbation, and selective
+  uncertainty-triggered System-2 rollout in MuJoCo) has not been run yet.
