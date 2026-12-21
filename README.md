@@ -20,11 +20,11 @@
 
 ## Core Idea
 
-Standard attention grows its KV cache with context; standard RNNs force every kind of state evolution into one update law. **Saryu** separates recurrent memory into specialized, fixed-size $O(1)$ pathways trained with **exact chunk-parallel kernels** (matching step-by-step inference to float precision, `<1e-4`):
+Standard attention grows its KV cache linearly with context length $T$; standard RNNs force every kind of state evolution into one update law. **Saryu** separates recurrent memory into specialized, fixed-size ($O(1)$ in sequence length $T$) pathways trained with **exact chunk-parallel kernels** (matching step-by-step inference to `<1e-4`):
 
-- **Pure Orthogonal Householder Transport (`PureHH`, $g=0$):** $h_t = H_2(x_t) H_1(x_t) h_{t-1}$ with $H_i = I - \beta_i u_i u_i^\top$, $\beta_i = 1 - \cos\theta_i \in [0, 2]$. Norm-preserving, non-commutative state tracking.
-- **2D Householder Matrix Memory (`Matrix2D`):** $S_t = \alpha_t S_{t-1}(I - \beta_t k_t k_t^\top) + \beta_t v_t k_t^\top$ with norm-before-gate readout for associative key–value recall.
-- **Continuous Leaky Integrator (`LeakyIntegrator`):** Dedicated diagonal continuous accumulation, exported across hierarchical levels through independent **per-stream `RMSNorm`** boundaries.
+- **Pure Householder Transport (`PureHH`, zero additive write $g=0$):** $h_t = H_2(x_t) H_1(x_t) h_{t-1}$ with $H_i = I - \beta_i u_i u_i^\top$, $\|u_i\|_2 = 1$, $\beta_i = 1 - \cos\theta_i \in [0, 2]$. Non-expansive ($\|H_i\|_2 \le 1$; strictly orthogonal and norm-preserving at $\beta_i \in \{0, 2\}$) and non-commutative for order-sensitive state tracking.
+- **2D Householder Matrix Memory (`Matrix2D`):** $S_t = \alpha_t (I - \beta_t k_t k_t^\top) S_{t-1} + \beta_t k_t v_t^\top$ with $\|k_t\|_2 = 1$, $\alpha_t \in (0, 1)$, $\beta_t \in (0, 2)$, and norm-before-gate readout $y_t = \mathrm{RMSNorm}(S_t^\top q_t) \odot \mathrm{SiLU}(g_t)$ for associative key–value recall.
+- **Continuous Leaky Integrator (`LeakyIntegrator`):** $c_t = \sigma(d_t) \odot c_{t-1} + W_x x_t$, exported across hierarchical levels through independent **per-stream `RMSNorm`** boundaries.
 
 ### Headline Results at a Glance
 
@@ -40,16 +40,18 @@ Standard attention grows its KV cache with context; standard RNNs force every ki
 
 ## 1. Embodied Control (LIBERO)
 
-`SaryuE2EFlowJEPA` ([`robotics/saryu_jepa/`](robotics/saryu_jepa/)) combines GroupNorm FiLM-ResNet encoders, $O(1)$ Householder episode memory, and a Rectified Flow Matching action-chunk decoder—trained from scratch on LIBERO demos only (zero robotics pretraining; uses ImageNet ResNet + frozen DINOv3/SigLIP encoders, `~195M` frozen).
+`SaryuE2EFlowJEPA` ([`robotics/saryu_jepa/`](robotics/saryu_jepa/)) combines GroupNorm FiLM-ResNet encoders, $O(1)$-in-$T$ Householder episode memory, and a Rectified Flow Matching action-chunk decoder—trained **per suite** from LIBERO demos only (50 demos/task, zero robotics pretraining; uses ImageNet-pretrained ResNet + `~195M` frozen general-purpose DINOv3/SigLIP encoders, with SigLIP run once per episode).
 
-| Model | Trainable Params | Spatial | Object | Goal | **Long (`LIBERO-10`)** | Control Speed (Hardware) |
-|---|---|---|---|---|---|---|
-| OpenVLA (7B, 970k pretrain) | `7,000M` | `84.7%` | `88.4%` | `79.2%` | `53.7%` | `5–8 Hz` (A100) |
-| Octo-Base (800k pretrain) | `93M` | `78.9%` | `85.7%` | `84.6%` | `51.1%` | `~30–40 Hz` (4090/A100) |
-| SmolVLA (LeRobot pretrain) | `450M` | `90%` | `96%` | `92%` | `71%` | `15–30 Hz` (4090) |
-| **Saryu Stage 6** *(pre-cadence-fix)* | `37.5M` | `84.0%` | `83.0%` | `90.0%` | `75.0%` | `37–39 Hz` (T4) · `74–80 Hz` (`replan=6`) |
-| **Saryu Stage 8** *(cadence-fixed)* | **`37.5M`** | **`91.0%`** | *pending* | *pending* | **`88.5% ± 2.5%`** *(2 seeds)* | **`36–39 Hz`** (free T4, `fp32`) |
-| **Saryu-Turbo** *(pruned + chunk-parallel)* | **`4.90M`** | — | — | — | **`61.0%`** | **`83.9 Hz`** (`35.7 ms`, free T4) |
+| Model | Trainable / Total Params | Protocol & Pretraining | Spatial | Object | Goal | **Long (`LIBERO-10`)** | Control Speed (Hardware) |
+|---|---|---|---|---|---|---|---|
+| OpenVLA *(reported)* | `7B` / `7B` | Open-X pretrain + per-suite FT | `84.7%` | `88.4%` | `79.2%` | `53.7%` | `5–8 Hz` (A100) |
+| Octo-Base *(reported)* | `93M` / `93M` | Open-X pretrain + per-suite FT | `78.9%` | `85.7%` | `84.6%` | `51.1%` | `~30–40 Hz` (4090/A100) |
+| SmolVLA *(reported)* | `450M` / `450M` | LeRobot pretrain + FT | `90%` | `96%` | `92%` | `71%` | `15–30 Hz` (4090) |
+| **Saryu Stage 6** *(pre-cadence-fix)* | `37.5M` / `~232M` | Per-suite scratch (1 seed, `100` eps) | `84.0%` | `83.0%` | `90.0%` | `75.0%` | `37–39 Hz` (T4) · `74–80 Hz` (`replan=6`) |
+| **Saryu Stage 8** *(cadence-fixed)* | **`37.5M`** / `~232M` | Per-suite scratch (`2` seeds L10, `1` Spatial) | **`91.0%`** | *pending* | *pending* | **`88.5% ± 2.5%`** | **`36–39 Hz`** (T4, `fp32`) |
+| **Saryu-Turbo** *(pruned + chunk-par)* | **`4.90M`** / `~201M` | Per-suite scratch (1 seed, `100` eps) | — | — | — | **`61.0%`** | **`83.9 Hz`** (`35.7 ms`, T4) |
+
+> **Comparability note:** External baseline scores and speeds are taken from their published papers/reports and were **not** re-run under our harness; protocols differ in rollout counts (ours: 10 episodes/task = 100/suite; some VLA papers use 50/task), action chunking, pretraining corpora, and GPU class (A100/4090 vs. free T4). Top fine-tuned 3B–7B VLAs (`OpenVLA-OFT`, `π₀`) reach `~94–97%` across suites. Saryu's numbers should be read as compact, zero-robot-pretraining baselines rather than direct apples-to-apples leaderboard claims.
 
 **Key ablations & honest negatives:**
 - **Train/eval cadence alignment (`CLAIMS.md` #45):** Fixing a training-grid mismatch lifted the identical `37.5M` `Matrix2D` model from `75% → 88.5% ± 2.5%` on `LIBERO-10` and `84% → 91.0%` on `LIBERO-Spatial`.
@@ -103,6 +105,12 @@ tests/                         kernel exactness, train==step parity (<1e-4), his
 evidence/                      falsifiable CPU/GPU scripts, raw logs (evidence/results/), and CLAIMS.md (49 entries)
 paper/                         Paper A (main.pdf) & Paper B (paperB.pdf)
 ```
+
+## Next Milestones & Open Compute Needs
+
+Currently running on free single-T4 quotas; next milestones targeted with A100/H100 compute (~250–1,000 H100h):
+1. **Statistical validation:** 3-seed runs across all 4 LIBERO suites + matched 45k memoryless (`none`) control + `11.9M` full-flow sweet spot.
+2. **Robustness & scaling:** `LIBERO-PRO` perturbation stress tests, cross-embodiment transfer (BridgeData V2 / DROID subsets), and 100M–300M long-context sequence benchmarks.
 
 ## Citation
 
