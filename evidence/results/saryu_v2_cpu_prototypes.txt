@@ -31,3 +31,26 @@
 - All three results are small-scale (2 seeds, synthetic CPU benchmarks).
 - Embodied transfer (irregular-event robotics, LIBERO-PRO OOD remapping/perturbation, and selective
   uncertainty-triggered System-2 rollout in MuJoCo) has not been run yet.
+
+## 4. Fair Falsification Controls (2026-12-22, evidence/saryu_v2_controls.py, 2-seed mean, 645s CPU)
+# A. Rollout world-model control: PureHH vs 3x larger GRU (S4, trained on 6-step walks)
+| World model | Params | acc@6  | acc@24 (4x) | Plan d=3..5 |
+|-------------|--------|--------|-------------|-------------|
+| PureHH      |  4.3k  | 100.0% |      100.0% |      100.0% |
+| GRU         | 13.1k  | 100.0% |       38.6% |       81.5% |
+
+# B. Fair context-seeing controls for online adaptation (unseen 8D rotation/episode, trained K=12)
+# Least-squares oracle ceiling: K=6 +0.861 | K=12 +1.000 | K=24 +1.000
+| Model                   | Params |  K=6   |  K=12  |  K=24  |
+|-------------------------|--------|--------|--------|--------|
+| Matrix2D (O(1) state)   | 12.0k  | +0.748 | +0.885 | +0.960 |
+| GRU (sees full context) | 19.9k  | +0.238 | +0.251 | +0.257 |
+| Transformer (2L, O(T^2))| 39.1k  | +0.747 | +0.912 | +0.971 |
+
+# C. Event gate with differentiable sparsity penalty lambda * p.mean() (T=128, 90% idle frames)
+| lambda | Acc@4x | Steps run | Event recall | Idle skipped |
+|--------|--------|-----------|--------------|--------------|
+| 0.00   |  99.9% |     42.1% |       100.0% |        64.3% |
+| 0.05   | 100.0% |     10.0% |       100.0% |       100.0% |
+| 0.20   |  17.8% |      0.0% |         0.2% |       100.0% |
+
