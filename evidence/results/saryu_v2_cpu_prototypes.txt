@@ -55,3 +55,19 @@
 | 0.05   | 100.0% |     10.0% |       100.0% |       100.0% |
 | 0.20   |  17.8% |      0.0% |         0.2% |       100.0% |
 
+## 5. Closed-Loop Self-Correction + Zero-Shot Multi-Goal Tool Transfer (2026-12-22, evidence/saryu_v2_tool_transfer.py)
+# Task: Unseen Haar-uniform 8D orthogonal tool R in O(8) per episode, ZERO teacher pairs, 100% frozen eval (512 eps, 2 seeds).
+#       Tries 1..8: closed-loop self-correction on Goal 1 (g1) seeing only [a_{t-1}, o_{t-1}, g_cur, r_{t-1}, try_id].
+#       Try 9 & Try 10: brand-new independent Goal 2 (g2) & Goal 3 (g3) -- ZERO-SHOT 1st-try transfer with same tool R.
+| Agent (frozen eval, 2-seed mean)     | Params | G1 Try1 | G1 Try8 | G2 0-shot | G3 0-shot | ms/ep |
+|--------------------------------------|--------|---------|---------|-----------|-----------|-------|
+| Blind MLP (open-loop)                |   7.0k |  -0.013 |  -0.026 |    -0.009 |    +0.002 |  0.02 |
+| Reactive MLP (1-step fb)             |   7.0k |  -0.004 |  +0.364 |    -0.004 |    +0.067 |  0.03 |
+| GRU (1D vector state)                |  20.5k |  +0.006 |  +0.688 |    -0.013 |    +0.011 |  0.06 |
+| Transformer 2L (O(T^2))              |  40.0k |  +0.002 |  +0.024 |    -0.017 |    +0.022 |  1.81 |
+| Matrix2D (0.2x out_proj init, fails) |  12.6k |  +0.009 |  +0.232 |    +0.021 |    +0.045 |  0.29 |
+| Matrix2D (amplified skip 2x+out)     |  12.6k |  -0.005 |  +0.692 |    +0.601 |    +0.580 |  0.29 |
+# Caveat: Matrix2D's convergence in 900 steps is sensitive to skip/residual scaling: throttling out_proj by 0.2x
+#         starved S's learning rate (+0.232 / +0.021 / +0.045), whereas amplified skip (2*x + out) preserved full
+#         out_proj gradients and clean step-0 signal (+0.692 / +0.601 / +0.580). Embodied robotics transfer untested.
+
