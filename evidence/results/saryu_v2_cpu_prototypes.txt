@@ -39,13 +39,14 @@
 | PureHH      |  4.3k  | 100.0% |      100.0% |      100.0% |
 | GRU         | 13.1k  | 100.0% |       38.6% |       81.5% |
 
-# B. Fair context-seeing controls for online adaptation (unseen 8D rotation/episode, trained K=12)
+# B. Fair context-seeing controls for online adaptation (Haar-uniform unseen 8D rotation/episode, trained K=12)
+#    Note: fixed raw torch.linalg.qr sign bias (E[diag(Q)]=-0.199) via Q * sign(diag(R)) so chance = 0.000.
 # Least-squares oracle ceiling: K=6 +0.861 | K=12 +1.000 | K=24 +1.000
 | Model                   | Params |  K=6   |  K=12  |  K=24  |
 |-------------------------|--------|--------|--------|--------|
-| Matrix2D (O(1) state)   | 12.0k  | +0.748 | +0.885 | +0.960 |
-| GRU (sees full context) | 19.9k  | +0.238 | +0.251 | +0.257 |
-| Transformer (2L, O(T^2))| 39.1k  | +0.747 | +0.912 | +0.971 |
+| Matrix2D (O(1) state)   | 12.0k  | +0.704 | +0.848 | +0.937 |
+| GRU (sees full context) | 19.9k  | -0.015 | -0.005 | +0.006 |
+| Transformer (2L, O(T^2))| 39.1k  | +0.681 | +0.845 | +0.926 |
 
 # C. Event gate with differentiable sparsity penalty lambda * p.mean() (T=128, 90% idle frames)
 | lambda | Acc@4x | Steps run | Event recall | Idle skipped |

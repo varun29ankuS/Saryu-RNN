@@ -162,7 +162,10 @@ D = 8
 
 
 def ttt_batch(B, K):
-    Q, _ = torch.linalg.qr(torch.randn(B, D, D))
+    Q, R_qr = torch.linalg.qr(torch.randn(B, D, D))
+    sign = torch.sign(torch.diagonal(R_qr, dim1=-2, dim2=-1))
+    sign = torch.where(sign == 0, torch.ones_like(sign), sign)
+    Q = Q * sign.unsqueeze(-2)
     u = F.normalize(torch.randn(B, K + 1, D), dim=-1)
     y = torch.einsum("bij,bkj->bki", Q, u)
     x = torch.cat([u, torch.cat([y[:, :K], torch.zeros(B, 1, D)], 1)], -1)

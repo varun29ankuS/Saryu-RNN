@@ -159,9 +159,12 @@ def run_exp_a(seed: int = 0):
 
 # -------------------- Experiment B: Online Test-Time Adaptation (Matrix2D Fast Weights) --------------------
 def make_ttt_batch(B: int, K: int = 12, d: int = 8):
-    # Each episode has a BRAND-NEW random orthogonal remapping R in O(d)!
+    # Each episode has a BRAND-NEW random Haar-uniform orthogonal remapping R in O(d)!
     M = torch.randn(B, d, d)
-    Q, _ = torch.linalg.qr(M)  # [B, d, d] unseen orthogonal control remapping!
+    Q, R_qr = torch.linalg.qr(M)  # [B, d, d] unseen orthogonal control remapping!
+    sign = torch.sign(torch.diagonal(R_qr, dim1=-2, dim2=-1))
+    sign = torch.where(sign == 0, torch.ones_like(sign), sign)
+    Q = Q * sign.unsqueeze(-2)
     u = F.normalize(torch.randn(B, K + 1, d), dim=-1)
     y = torch.einsum("bij,bkj->bki", Q, u)  # true target y_t = R u_t
     # Feed (u_t, y_t) for t=0..K-1, then (u_K, 0) as query -> predict y_K!
