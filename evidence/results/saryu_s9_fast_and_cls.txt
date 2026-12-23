@@ -1,0 +1,69 @@
+# Saryu Stage-9 Fast Training, Optimizer/Architecture Ablations, and CLS Consolidation
+# Date: 2026-12-23
+# Hardware: Local CPU (optimizer/CLS/physics proofs) and single free T4 GPU (LIBERO-10 Saryu-Fast A/B).
+# Note: All runs report exact measured numbers including honest negative results.
+
+## 1. Layer-Wise Lazy K-FAC vs RMS-Matched Muon vs AdamW (2 seeds each, CPU)
+# A. PureHH 576-state S4 x S4 World Model (4x rollout acc@24, trained T=6):
+| Optimizer          |   @100 |   @200 |   @300 |   @400 |  Time |
+|--------------------|--------|--------|--------|--------|-------|
+| AdamW (baseline)   |  24.0% |  45.5% |  54.9% |  63.7% | 20.9s |
+| RMS-Matched Muon   |  26.4% |  39.1% |  48.4% |  54.5% | 23.6s |
+| K-FAC Natural Grad |  36.3% |  54.9% |  70.3% |  75.6% | 23.8s |
+
+# B. Matrix2D (gamma=2.0) Passive Online Adaptation (Haar O(8), K=12 / K=24):
+| Optimizer          | @100 (K12) | @200 (K12) | @300 (K12) | @400 (K12 / K24) |  Time |
+|--------------------|------------|------------|------------|------------------|-------|
+| AdamW (baseline)   |     +0.118 |     +0.597 |     +0.752 |  +0.818 / +0.904 | 76.1s |
+| RMS-Matched Muon   |     +0.226 |     +0.720 |     +0.769 |  +0.817 / +0.902 | 72.8s |
+| K-FAC Natural Grad |     +0.202 |     +0.691 |     +0.796 |  +0.853 / +0.937 | 94.1s |
+
+## 2. RLS-Matrix2D Falsification & Residual Flow + Lazy K-FAC Synergy (2 seeds, CPU)
+# A. RLS-Matrix2D (Woodbury/Kalman) vs Standard LMS Matrix2D on correlated keys (cond=1000, Haar O(8)):
+#    Exact Least-Squares Oracle: K=6 +0.853 | K=12 +1.000 | K=24 +1.000
+| Model (trained K=12)         | Params |    K=6 |   K=12 |   K=24 |   Time |
+|------------------------------|--------|--------|--------|--------|--------|
+| Matrix2D (std LMS)           |  12.0k | +0.503 | +0.611 | +0.673 | 119.0s |
+| RLS-Matrix2D (Kalman/Woodb.) |  11.7k | +0.458 | +0.585 | +0.647 | 111.9s |
+
+# B. Correlated Spatial-Token Control (cond(C_x)=1000, decoded action chunk MSE @ 2-step & 10-step ODE):
+| Arm                        | @150 (2st / 10st) | @300 (2st / 10st) |  Time |
+|----------------------------|-------------------|-------------------|-------|
+| AdamW + Std Flow           |   0.1850 / 0.1841 |   0.1630 / 0.1623 | 61.7s |
+| Lazy K-FAC + Std Flow      |   0.1547 / 0.1516 |   0.1471 / 0.1459 | 78.1s |
+| AdamW + Residual Flow      |   0.1579 / 0.1570 |   0.1458 / 0.1464 | 63.3s |
+| Lazy K-FAC + Residual Flow |   0.1212 / 0.1204 |   0.0937 / 0.0944 | 72.0s |
+# Cached Spatial-Token Saryu step speedup vs Live Dual ResNet-18@128 CNN on CPU (B=16):
+#   1011.9 ms/step -> 126.0 ms/step (8.03x faster/step), train==step parity = 6.68e-06.
+
+## 3. Complementary Learning Systems: Hippocampus Matrix2D S_t -> Sleep Dream Consolidation (2 seeds, CPU)
+# Task: Neocortex W already knows Tasks 0..3; brand-new Haar O(8) Task 4 arrives with ONLY K=12 demos.
+| Method                                        | Old T0..3 | New T4 | Uses S_4?  |     Time |
+|-----------------------------------------------|-----------|--------|------------|----------|
+| 1. Naive SGD (AdamW, 200 steps on 12 demos)   |    +0.393 | +0.978 | No         | 254.7 ms |
+| 2. Replay SGD (AdamW, 200 steps + old replay) |    +0.994 | +0.850 | No         | 523.1 ms |
+| 3. Hippocampus Only (Matrix2D S_4, 0 SGD)     |    +0.999 | +0.885 | Yes        |  11.1 ms |
+| 4. CLS Sleep Consolidation (Dreams+LazyKFAC)  |    +0.997 | +0.912 | No (wiped) |  1.61 s  |
+
+## 4. Closed-Loop Physics Ablation on CPU (100 rollouts x 25 steps, -21% dark lighting shift, 2 seeds)
+| Arm                                | Bright (1.0x) | Dark (0.79x) | Dark Dist | Time |
+|------------------------------------|---------------|--------------|-----------|------|
+| 1. Baseline (raw + opaque + BC)    |          1.5% |         1.0% |     0.674 | 1.1s |
+| 2. + Gauge Norm (lighting inv.)    |         53.5% |        54.0% |     0.267 | 1.1s |
+| 3. + Gauge + Explicit (u,v) Coords |         98.5% |        98.5% |     0.049 | 1.7s |
+| 4. + Gauge + Coords + Contractive  |         97.0% |        97.0% |     0.061 | 2.1s |
+
+## 5. Saryu-Fast Stage-9 LIBERO-10 A/B on 1x T4 (18k steps, 50 demos/task, 50 live MuJoCo rollouts, 1 seed)
+# Policy: SaryuFastSpatialPolicy (robotics/saryu_jepa/train_fast_spatial_libero.py) + Lazy K-FAC + 2-step Residual Flow.
+| Version | Frozen Vision / Text      | Trainable | Train Time | Latency (2-step) | LIBERO-10 (50 eps) |
+|---------|---------------------------|-----------|------------|------------------|--------------------|
+| v2      | DINOv3@128 + SigLIP 1     |     3.67M |   16.0 min | 11.60 ms (258.6 Hz) |  26.0% (13/50) |
+| v3      | + Gauge + (u,v) + TE      |     3.70M |   16.6 min | 11.45 ms (262.0 Hz) |  44.0% (22/50) |
+| v4      | SigLIP 2@224 + Gauge+(u,v)|     4.03M |   19.4 min | 17.36 ms (172.8 Hz) |  12.0% (6/50)  |
+# v3 per-task: t0=3/5, t1=4/5, t2=1/5, t3=3/5, t4=0/5, t5=5/5, t6=1/5, t7=3/5, t8=0/5, t9=2/5.
+# v4 per-task: t0=0/5, t1=1/5, t2=2/5, t3=0/5, t4=0/5, t5=1/5, t6=0/5, t7=0/5, t8=2/5, t9=0/5.
+# Conclusion:
+#   - Gauge Norm + Explicit (u,v) + TE transferred from CPU to real 3D MuJoCo (+18.0 pts, 26% -> 44%,
+#     breaking our Stage-4 frozen-vision 33% ceiling by +11 pts in 16.6 min at 262.0 Hz).
+#   - Frozen SigLIP 2 ViT vision regressed to 12.0% (loses local edge/grasp geometry vs DINOv3 ConvNeXt).
+#   - Breaking 70-90% on LIBERO-10 still requires fine-tuned local vision features (e.g., pruned L1-L3 CNN).

@@ -83,7 +83,7 @@ Synthetic CPU benchmarks (`22k–33k` params) isolate *why* separating update ge
 
 ## Falsification Discipline
 
-Every substantive claim—**51 so far**, including retractions, dead ends (`Tensor3D`, `MultiTimescale3D`, `Stage-7 ResNet-34`, parameter-squeezed `Tri-Stream` on LIBERO), and what caught each one—is logged publicly in **[`evidence/CLAIMS.md`](evidence/CLAIMS.md)**.
+Every substantive claim—**54 so far**, including retractions, dead ends (`Tensor3D`, `MultiTimescale3D`, `Stage-7 ResNet-34`, parameter-squeezed `Tri-Stream` on LIBERO, `RLS-Matrix2D`, frozen `SigLIP 2` ViT vision), and what caught each one—is logged publicly in **[`evidence/CLAIMS.md`](evidence/CLAIMS.md)**.
 
 ---
 
@@ -104,7 +104,7 @@ python scripts/talk.py "The history of India begins with "      # 5M LM checkpoi
 saryu/model.py                 exact chunk-parallel Householder (chunkwise) & delta-rule (_recall_chunk) kernels
 robotics/saryu_jepa/           SaryuE2EFlowJEPA, Matrix2D / Full-Tri-Stream / Nested memories, LIBERO trainer
 tests/                         kernel exactness, train==step parity (<1e-4), history-cadence parity tests
-evidence/                      falsifiable CPU/GPU scripts, raw logs (evidence/results/), and CLAIMS.md (51 entries)
+evidence/                      falsifiable CPU/GPU scripts, raw logs (evidence/results/), and CLAIMS.md (54 entries)
 paper/                         Paper A (main.pdf) & Paper B (paperB.pdf)
 ```
 
