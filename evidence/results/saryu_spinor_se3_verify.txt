@@ -1,0 +1,26 @@
+# Produced by: python -u evidence/saryu_spinor_se3_verify.py (CPU, 3 seeds: 0, 1, 2)
+=== 0. Dual-Quaternion SE(3) Exact Parity & O(log T) Scan Speedup (CPU) ===
+  DualQuatSE3 forward()==step() parity (T=128): max_err=4.47e-06 | step_lat=3.853 ms (260 Hz) | T=128 scan speedup=4.34x (159.7ms -> 36.8ms)
+
+=== PART A: Adversarial Baselines + Spin^c(3) on Coupled SO(3) x S_4 (3 seeds, up to 16x T=128) ===
+Model (trained T=8)          | Params |       4x (T=32) |       8x (T=64) |     16x (T=128)
+----------------------------------------------------------------------------------------
+GRU                          |  7.6k |   127.2°/ 62.2% |   125.4°/ 36.2% |   128.1°/ 20.6%
+2L Causal Transformer        | 18.5k |   128.3°/  6.9% |   127.6°/  7.7% |   128.6°/  9.2%
+PureHH (n_refl=4)            |  7.0k |   114.6°/ 93.5% |   123.5°/ 82.0% |   124.9°/ 59.6%
+Cayley SO(4) Orth-RNN        |  2.7k |    37.5°/  7.7% |    68.7°/  5.3% |    97.3°/  5.1%
+Lie-Spin(3) Even R(q)        |  2.9k |     6.4°/ 13.0% |    12.5°/  7.6% |    29.4°/  6.2%
+Spin^c(3) (Spin3 x U(1))     |  4.5k |     4.5°/  9.0% |     7.4°/  4.8% |    17.5°/  4.7%
+Hybrid PureHH || Lie-Spin(3) |  5.1k |     3.9°/ 99.6% |     5.4°/ 98.4% |     7.5°/ 98.6%
+
+=== PART B: Truly Coupled 3D Rigid-Body SE(3) Dead-Reckoning (p_t = p_{t-1} + R_t v_t, 3 seeds) ===
+Model (trained T=8)        | Params |  1x deg / relP |  4x deg / relP |  8x deg / relP | 16x deg / relP
+------------------------------------------------------------------------------------------------------
+GRU                        |  7.0k |    48.0°/0.579 |   123.7°/1.003 |   125.5°/1.040 |   127.5°/1.045
+2L Causal Transformer      | 17.8k |    52.7°/0.616 |   126.6°/0.968 |   125.3°/0.983 |   128.9°/1.000
+PureHH (n_refl=4)          |  6.3k |    20.4°/0.499 |    76.8°/0.846 |   109.5°/0.954 |   124.7°/1.008
+Cayley SO(4) Orth-RNN      |  2.0k |    10.4°/0.376 |    31.9°/0.555 |    55.8°/0.738 |    88.8°/0.913
+Lie-Spin(3) (no dual)      |  2.2k |    20.3°/0.702 |    75.2°/1.011 |   110.5°/1.055 |   123.0°/1.035
+Dual-Quat SE(3) Spinor     |  3.0k |     0.1°/0.001 |     0.2°/0.001 |     0.4°/0.002 |     0.7°/0.002
+
+Done in 1090.2s on CPU.
