@@ -1,0 +1,27 @@
+# Produced by: python -u evidence/saryu_spinor_imu_trigeo_verify.py (CPU, 3 seeds: 0, 1, 2)
+=== TEST 1: Uncalibrated Crooked Noisy 6-Axis IMU (R_mount + skew + bias + sigma=0.05, 3 seeds) ===
+Model (trained T=8)        | Params |  1x deg/relP |  4x deg/relP |  8x deg/relP | 16x deg/relP
+----------------------------------------------------------------------------------------------
+Naive Uncalibrated SE(3)   |  exact | 125.5°/1.598 | 132.6°/1.577 | 128.5°/1.554 | 125.0°/1.570
+Oracle Calibrated (Floor)  |  exact |  13.0°/0.200 |  25.3°/0.322 |  35.7°/0.421 |  53.6°/0.580
+GRU                        |  7.0k |  53.5°/0.623 | 127.2°/0.990 | 127.1°/1.022 | 125.8°/1.029
+2L Causal Transformer      | 17.8k |  60.2°/0.660 | 127.3°/0.971 | 127.8°/0.992 | 122.3°/0.994
+Cayley SO(4) Orth-RNN      |  2.0k |  17.2°/0.435 |  44.3°/0.636 |  71.3°/0.840 | 103.3°/0.974
+Dual-Quat SE(3) Spinor     |  3.0k |  13.9°/0.211 |  27.3°/0.338 |  39.0°/0.443 |  57.3°/0.600
+
+=== TEST 2: Nonlinearly Scrambled 16D Latent Obs + Noise (Zero Raw (w,v), 3 seeds) ===
+Model (shared 2L MLP in)   | Params |  1x deg/relP |  4x deg/relP |  8x deg/relP | 16x deg/relP
+----------------------------------------------------------------------------------------------
+GRU                        |  9.1k |  56.2°/0.640 | 122.3°/0.949 | 127.3°/1.035 | 128.8°/1.034
+2L Causal Transformer      | 19.9k |  63.2°/0.697 | 124.4°/0.964 | 127.5°/0.987 | 127.0°/0.996
+Cayley SO(4) Orth-RNN      |  4.1k |  27.6°/0.453 |  60.5°/0.702 |  89.2°/0.873 | 115.9°/0.993
+Dual-Quat SE(3) Spinor     |  5.1k |  27.0°/0.417 |  57.2°/0.634 |  80.3°/0.765 | 106.5°/0.939
+
+=== TEST 3: ONE Unified 3-Geometry Model on SE(3) + S_4 + 4 Static Facts (3 seeds, T=12 -> 4x/8x) ===
+Model (1 core -> 3 tasks)  | Params |   4x (deg/relP | S4 | Fact) |   8x (deg/relP | S4 | Fact)
+------------------------------------------------------------------------------------------------
+GRU                        |  8.6k | 128.8°/0.99 | 87.4% | 39.7% | 126.5°/1.00 | 77.9% | 33.6%
+2L Causal Transformer      | 19.4k | 126.5°/0.98 |  7.7% | 94.9% | 125.7°/1.00 |  8.5% | 89.5%
+3-Geo (HH||SE3||Mat2D)     | 10.1k |   6.1°/0.02 | 100.0% | 97.4% |   9.5°/0.02 | 100.0% | 96.2%
+
+Done in 1000.9s on CPU.
