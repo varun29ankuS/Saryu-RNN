@@ -1,0 +1,12 @@
+# Produced by: python -u evidence/saryu_spinor_vio_verify.py (CPU, 3 seeds: 0, 1, 2)
+# Note: with stride=16 (mask[:, 15::16] = 1), T=24 evaluates 8 blind steps after the last landmark
+#       (t=15 -> t=23), while T=64 (t=63) and T=128 (t=127) evaluate on a noisy landmark fix step.
+=== #58 Closed-Loop Neural VIO: Crooked Noisy IMU + Sparse 6.25% Noisy Landmarks (stride=16, 3 seeds) ===
+Model (trained T=24)         | Params |  T=24 deg/relP |  T=64 deg/relP | T=128 deg/relP
+----------------------------------------------------------------------------------------
+Open-Loop Dual-Quat SE(3)    |  3.0k |    25.0°/0.314 |    40.3°/0.445 |    62.2°/0.664
+GRU (+ sparse landmark)      |  7.4k |   115.4°/0.586 |    37.0°/0.247 |    51.0°/0.344
+2L Transformer (+ landmark)  | 18.2k |   116.5°/0.590 |    30.5°/0.375 |    40.8°/0.508
+Closed-Loop Dual-Quat SE(3)  |  4.3k |    21.1°/0.198 |    22.5°/0.074 |    25.0°/0.077
+
+Done in 657.8s on CPU.
