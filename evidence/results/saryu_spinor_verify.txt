@@ -1,0 +1,46 @@
+=== 1. Exact O(log T) Parallel Scan & O(1) Step Parity (CPU) ===
+  T= 64 | seq= 33.83 ms | par O(log T)= 14.37 ms | speedup=2.35x | max_err=1.25e-06
+  T=512 | seq=231.44 ms | par O(log T)= 89.32 ms | speedup=2.59x | max_err=3.22e-06
+  LieSpin3 forward()==step() parity (T=64): max_err=1.43e-06 | step_lat=1.706 ms (586 Hz)
+
+=== 2. Continuous 3D SO(3) Orientation Integration (Geodesic deg, lower=better, 2 seeds) ===
+Model (trained T=8)        | Params |  1x (T=8) |  4x (T=32) |  8x (T=64)
+------------------------------------------------------------------------
+GRU                        |  8.5k |   26.48° |   106.60° |   125.06°
+PureHH (O(d))              |  5.6k |   33.90° |   108.73° |   125.18°
+Linear Spin(3) raw q       |  4.3k |    9.33° |    29.31° |    53.78°
+Lie-Spin(3) Even R(q)      |  2.0k |    1.66° |     3.33° |     4.66°
+
+=== 3. Non-Abelian Group Q8 (Accuracy %, chance=12.5%, 2 seeds) ===
+Model                      | Params |      1x |      4x |      8x
+----------------------------------------------------------------
+GRU                        |  9.0k |  100.0% |   64.1% |   40.9%
+PureHH (O(d))              |  6.1k |  100.0% |   18.6% |   30.9%
+Lie-Spin(3) raw q          |  3.7k |  100.0% |  100.0% |  100.0%
+Lie-Spin(3) Even R(q)      |  4.3k |  100.0% |   20.1% |   15.3%
+
+=== 3. Non-Abelian Group S4 (Accuracy %, chance=4.2%, 2 seeds) ===
+Model                      | Params |      1x |      4x |      8x
+----------------------------------------------------------------
+GRU                        | 10.1k |  100.0% |   42.1% |   21.8%
+PureHH (O(d))              |  7.2k |  100.0% |  100.0% |   92.4%
+Lie-Spin(3) raw q          |  4.7k |   94.3% |    9.6% |    6.2%
+Lie-Spin(3) Even R(q)      |  5.4k |   98.2% |   17.5% |    7.4%
+
+=== 3. Non-Abelian Group A5 (Accuracy %, chance=1.7%, 2 seeds) ===
+Model                      | Params |      1x |      4x |      8x
+----------------------------------------------------------------
+GRU                        | 12.4k |  100.0% |    3.4% |    1.6%
+PureHH (O(d))              |  9.5k |  100.0% |  100.0% |  100.0%
+Lie-Spin(3) raw q          |  7.0k |  100.0% |   32.6% |   38.3%
+Lie-Spin(3) Even R(q)      |  7.7k |  100.0% |   99.4% |   98.4%
+
+=== 4. ONE Model on Simultaneous Coupled SO(3) x S_4 (2 seeds) ===
+Model (1 model -> BOTH)      | Params |    4x SO(3) / S4 |    8x SO(3) / S4
+----------------------------------------------------------------------------
+GRU                          |  7.6k | 128.58° /  66.2% | 123.63° /  34.6%
+PureHH (O(d))                |  4.7k | 125.92° / 100.0% | 125.37° /  99.8%
+Lie-Spin(3) Even R(q)        |  2.9k |   2.68° /  17.2% |   5.66° /  10.7%
+Hybrid PureHH || Lie-Spin(3) |  5.1k |   5.48° /  97.5% |   7.39° /  99.4%
+
+Done in 1025.9s on CPU.

@@ -71,6 +71,7 @@ Synthetic CPU benchmarks (`22k–33k` params) isolate *why* separating update ge
 - **Tri-Stream (`+ LeakyIntegrator`, `32.0k`, 3 seeds):** Adding a 16D continuous integrator (`+228` params) lifts interleaved $S_3$ + facts + signed impulses from `52.7%` (Dual-Stream) and `50.4%` (identical-param dead-integrator control) to **`99.6%`** across all 3 seeds ([`tristream_verify.txt`](evidence/results/tristream_verify.txt)).
 - **Nested 2- & 3-Level Hierarchy (`1→4→16`) + Per-Stream `RMSNorm`:** Independent per-stream `RMSNorm` at inter-level transfer boundaries prevents continuous-integrator scale growth from destabilizing slow macro-state tracking, lifting `Macro_S3` at `16×` length (`T=384`) from `43.2%` → **`82.9–100.0%`** across 3 seeds while running faster than flat models on CPU ([`boundary_norm_control.txt`](evidence/results/boundary_norm_control.txt), [`nested3_tristream.txt`](evidence/results/nested3_tristream.txt)).
 - **Saryu v2 CPU Prototypes (2 seeds each with fair controls, embodied transfer untested; [`saryu_v2_cpu_prototypes.txt`](evidence/results/saryu_v2_cpu_prototypes.txt)):** Using the exact same primitives as active mechanisms: (1) **event-driven surprise-gated `PureHH`** (`keep=p_t`, `5.2k`, `lambda=0.05`) hits **`100.0%`** accuracy at 4× length with **`100.0%` event recall and `100.0%` idle skipping** (10× fewer memory updates; fixed `stride=4` drops to `55.4%`); (2) **System-2 `PureHH` (`4.3k`) latent rollout** holds **`100.0%`** at 4× rollout length and **`100.0%`** on unseen 3–5 step $S_4$ plans vs. a 3× larger `GRU` world model (`38.6%` at 4×, `81.5%` plan); (3) **online `Matrix2D` (`12.0k`, $O(1)$ state) fast-weight adaptation** on true Haar-uniform unseen 8D orthogonal remappings (frozen weights) reaches **`+0.704 / +0.848 / +0.937`** at `K=6/12/24`, **beating** a 3.3× larger `39.1k` 2L `Transformer` (`+0.681 / +0.845 / +0.926`) while a fair context-seeing `19.9k` `GRU` collapses to chance (`-0.015 / -0.005 / +0.006`).
+- **`Lie-Spin(3)` Quaternion Spinor Transport & `Hybrid PureHH || Lie-Spin(3)` (2 seeds, CPU; [`saryu_spinor_verify.txt`](evidence/results/saryu_spinor_verify.txt)):** Exact Lie `exp` rotors with `O(log T)` associative parallel prefix scan (`2.35×–2.59×` speedup, `1.25e-6` parity; `forward()==step()` `1.43e-6`) track continuous 3D $SO(3)$ at **`1.66° / 3.33° / 4.66°`** (`1×/4×/8×`, `2.0k` params) vs. `125°` for `PureHH` and `GRU`, solve $Q_8$ at **`100.0%`** (`raw q`) and 60-state non-solvable simple group $A_5$ at **`98.4%`** (`Even R(q)`), and unify with `PureHH` reflections in ONE `5.1k` `Hybrid PureHH || Lie-Spin(3)` layer on simultaneous $SO(3) \times S_4$ (**`7.39° / 99.4%`** at `8×`).
 
 ---
 
@@ -83,7 +84,7 @@ Synthetic CPU benchmarks (`22k–33k` params) isolate *why* separating update ge
 
 ## Falsification Discipline
 
-Every substantive claim—**54 so far**, including retractions, dead ends (`Tensor3D`, `MultiTimescale3D`, `Stage-7 ResNet-34`, parameter-squeezed `Tri-Stream` on LIBERO, `RLS-Matrix2D`, frozen `SigLIP 2` ViT vision), and what caught each one—is logged publicly in **[`evidence/CLAIMS.md`](evidence/CLAIMS.md)**.
+Every substantive claim—**55 so far**, including retractions, dead ends (`Tensor3D`, `MultiTimescale3D`, `Stage-7 ResNet-34`, parameter-squeezed `Tri-Stream` on LIBERO, `RLS-Matrix2D`, frozen `SigLIP 2` ViT vision), and what caught each one—is logged publicly in **[`evidence/CLAIMS.md`](evidence/CLAIMS.md)**.
 
 ---
 
@@ -104,7 +105,7 @@ python scripts/talk.py "The history of India begins with "      # 5M LM checkpoi
 saryu/model.py                 exact chunk-parallel Householder (chunkwise) & delta-rule (_recall_chunk) kernels
 robotics/saryu_jepa/           SaryuE2EFlowJEPA, Matrix2D / Full-Tri-Stream / Nested memories, LIBERO trainer
 tests/                         kernel exactness, train==step parity (<1e-4), history-cadence parity tests
-evidence/                      falsifiable CPU/GPU scripts, raw logs (evidence/results/), and CLAIMS.md (54 entries)
+evidence/                      falsifiable CPU/GPU scripts, raw logs (evidence/results/), and CLAIMS.md (55 entries)
 paper/                         Paper A (main.pdf) & Paper B (paperB.pdf)
 ```
 
