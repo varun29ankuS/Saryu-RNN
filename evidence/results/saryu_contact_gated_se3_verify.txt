@@ -1,0 +1,11 @@
+# Produced by: python -u evidence/saryu_contact_gated_se3_verify.py (CPU, 3 seeds: 0, 1, 2)
+=== #60 (Gap 3): Hybrid Non-Smooth Contact/Slip/Jam SE(3) Physics (3 seeds, T=12 -> 4x/8x) ===
+Model (trained T=12)         | Params |  1x (deg/relP | Mode) |  4x (deg/relP | Mode) |  8x (deg/relP | Mode)
+------------------------------------------------------------------------------------------------------------
+GRU                          |  7.2k |   76.5°/0.80 |  99.9% |  121.5°/0.99 |  88.3% |  127.9°/1.01 |  70.6%
+2L Causal Transformer        | 18.1k |   76.4°/0.82 |  57.4% |  124.8°/0.96 |  18.1% |  126.4°/0.99 |  14.8%
+Dual-Quat SE(3) alone        |  3.3k |   50.2°/0.57 |  99.9% |  114.7°/1.04 |  71.0% |  126.1°/1.23 |  43.5%
+Uncoupled PureHH || SE(3)    |  5.1k |   48.7°/0.55 | 100.0% |  115.3°/1.00 |  88.2% |  125.2°/1.20 |  71.2%
+ContactGatedSE3 (HH->SE3)    |  5.6k |    2.0°/0.02 | 100.0% |    4.9°/0.05 | 100.0% |    8.0°/0.08 | 100.0%
+
+Done in 497.6s on CPU.

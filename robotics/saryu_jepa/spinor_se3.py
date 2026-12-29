@@ -492,3 +492,67 @@ class ObjectCentricSE3Matrix2D(nn.Module):
         R_rel = torch.matmul(R_ego_T, R_rec).reshape(B, T, 9)
         p_rel = torch.matmul(R_ego_T, (p_rec - p_ego).unsqueeze(-1)).squeeze(-1)
         return self.out_proj(torch.cat([R_rel, p_rel, ego_feat], dim=-1))
+
+
+class ContactGatedSE3Layer(nn.Module):
+    """Hybrid Non-Smooth Contact Layer: PureHH (hidden contact mode) -> Compliance Gate -> Dual-Quat SE(3).
+
+    - `PureHH` tracks the hidden non-commutative discrete contact state machine (FREE / SLIP / JAM).
+    - A compact MLP maps `h_mode` -> per-head compliance/slip gates `(gw, gv) in (0, 1)` that modulate
+      the Lie-algebra twists `(w, v)` BEFORE exact `O(log T)` parallel Dual-Quat SE(3) scan.
+    - Both stages stay parallel-scannable in training and exact O(1) `step()` at inference (<1e-5 parity).
+    """
+
+    def __init__(self, in_dim: int = 32, d_hh: int = 16, n_se3_heads: int = 2):
+        super().__init__()
+        self.in_dim = in_dim
+        self.d_hh = d_hh
+        self.n_se3_heads = n_se3_heads
+        self.hh = PureHouseholderTransportLayer(in_dim=in_dim, mem_dim=d_hh, n_heads=2, n_refl=2)
+        self.se3 = DualQuatSE3Layer(in_dim=in_dim, n_heads=n_se3_heads)
+        self.gate_net = nn.Sequential(
+            nn.Linear(d_hh, 24),
+            nn.SiLU(),
+            nn.Linear(24, 2 * n_se3_heads),
+        )
+        self.proj = nn.Linear(d_hh + in_dim, in_dim)
+
+    def init_state(
+        self, batch_size: int, device: torch.device | None = None, dtype: torch.dtype | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        dev = device if device is not None else self.proj.weight.device
+        h0 = self.hh.init_state(batch_size, dev)
+        qr0, qd0 = self.se3.init_state(batch_size, device=dev, dtype=dtype)
+        return h0, qr0, qd0
+
+    def step(
+        self, x_t: torch.Tensor, state: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+        B = x_t.shape[0]
+        H = self.n_se3_heads
+        h_prev, qr_prev, qd_prev = state
+        h_mode, h_next = self.hh.step(x_t, h_prev)
+        gates = torch.sigmoid(self.gate_net(h_mode)).view(B, H, 2)
+        w = self.se3.w_proj(x_t).view(B, H, 3) * gates[..., 0:1]
+        v = self.se3.v_proj(x_t).view(B, H, 3) * gates[..., 1:2]
+        rr = lie_exp_rotor(w)
+        v_pure = torch.cat([torch.zeros_like(v[..., :1]), v], dim=-1)
+        rd = 0.5 * quat_mul(rr, v_pure)
+        qr_next, qd_next = dual_quat_mul(qr_prev, qd_prev, rr, rd)
+        se3_feat = self.se3._readout(qr_next, qd_next)
+        return self.proj(torch.cat([h_mode, se3_feat], dim=-1)), (h_next, qr_next, qd_next)
+
+    def forward(self, x_seq: torch.Tensor) -> torch.Tensor:
+        B, T, _ = x_seq.shape
+        H = self.n_se3_heads
+        h_mode = self.hh(x_seq)
+        gates = torch.sigmoid(self.gate_net(h_mode)).view(B, T, H, 2)
+        w = self.se3.w_proj(x_seq).view(B, T, H, 3) * gates[..., 0:1]
+        v = self.se3.v_proj(x_seq).view(B, T, H, 3) * gates[..., 1:2]
+        rr = lie_exp_rotor(w)
+        v_pure = torch.cat([torch.zeros_like(v[..., :1]), v], dim=-1)
+        rd = 0.5 * quat_mul(rr, v_pure)
+        qr0, qd0 = self.se3.init_state(B, x_seq.device, x_seq.dtype)
+        qr_seq, qd_seq = dual_quat_scan_parallel(rr, rd, qr0, qd0)
+        se3_feat = self.se3._readout(qr_seq, qd_seq)
+        return self.proj(torch.cat([h_mode, se3_feat], dim=-1))

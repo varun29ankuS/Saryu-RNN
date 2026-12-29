@@ -12,6 +12,7 @@ import torch.nn.functional as F
 
 from robotics.saryu_jepa.spinor_se3 import (
     ClosedLoopDualQuatSE3Layer,
+    ContactGatedSE3Layer,
     DualQuatSE3Layer,
     KalmanDualQuatSE3Layer,
     LieSpin3Layer,
@@ -136,3 +137,23 @@ def test_object_centric_se3_matrix2d_forward_step_parity_and_grads():
     y_fwd.pow(2).mean().backward()
     assert layer.se3.w_proj.weight.grad.abs().sum().item() > 0
     assert layer.k_proj.weight.grad.abs().sum().item() > 0
+
+
+def test_contact_gated_se3_forward_step_parity_and_grads():
+    torch.manual_seed(6)
+    layer = ContactGatedSE3Layer(in_dim=16, d_hh=8, n_se3_heads=2)
+    x = torch.randn(2, 32, 16)
+
+    y_fwd = layer(x)
+    st = layer.init_state(2)
+    ys = []
+    for t in range(32):
+        yt, st = layer.step(x[:, t], st)
+        ys.append(yt)
+    y_step = torch.stack(ys, dim=1)
+    assert (y_fwd - y_step).abs().max().item() < 1e-5
+
+    y_fwd.pow(2).mean().backward()
+    assert layer.hh.out_proj.weight.grad.abs().sum().item() > 0
+    assert layer.gate_net[0].weight.grad.abs().sum().item() > 0
+    assert layer.se3.w_proj.weight.grad.abs().sum().item() > 0
