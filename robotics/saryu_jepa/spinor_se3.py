@@ -295,3 +295,200 @@ class SaryuHybridO3SE3Layer(nn.Module):
 
     def forward(self, x_seq: torch.Tensor) -> torch.Tensor:
         return self.proj(torch.cat([self.hh(x_seq), self.se3(x_seq)], dim=-1))
+
+
+class KalmanDualQuatSE3Layer(nn.Module):
+    """Differentiable Neural EKF on SE(3): per-head uncertainty P_t + innovation-gated Kalman gain.
+
+    - Blind step: uncertainty grows (P_r += q_proc_r, P_p += q_proc_p).
+    - Landmark step: computes geometric innovation (rotation chord distance + Euclidean pos residual),
+      predicts observation noise R_obs = softplus(MLP(innov, P)), applies K = P / (P + R_obs), and
+      updates P <- (1 - K) * P. Automatically trusts good fixes after blackouts & rejects outliers.
+    """
+
+    def __init__(self, in_dim: int = 32, n_heads: int = 4):
+        super().__init__()
+        self.in_dim = in_dim
+        self.n_heads = n_heads
+        self.se3 = DualQuatSE3Layer(in_dim=in_dim, n_heads=n_heads)
+        self.anchor_q_proj = nn.Linear(in_dim, 4 * n_heads)
+        self.anchor_p_proj = nn.Linear(in_dim, 3 * n_heads)
+        self.log_q_r = nn.Parameter(torch.full((n_heads, 1), -2.5))
+        self.log_q_p = nn.Parameter(torch.full((n_heads, 1), -2.5))
+        self.r_net = nn.Sequential(nn.Linear(4, 16), nn.SiLU(), nn.Linear(16, 2))
+        nn.init.zeros_(self.r_net[-1].bias)
+
+    def init_state(
+        self, batch_size: int, device: torch.device | None = None, dtype: torch.dtype | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        qr0, qd0 = self.se3.init_state(batch_size, device=device, dtype=dtype)
+        pr0 = torch.full((batch_size, self.n_heads, 1), 0.05, device=device, dtype=dtype)
+        pp0 = torch.full((batch_size, self.n_heads, 1), 0.05, device=device, dtype=dtype)
+        return qr0, qd0, pr0, pp0
+
+    def _kalman_step(
+        self,
+        qr: torch.Tensor,
+        qd: torch.Tensor,
+        pr: torch.Tensor,
+        pp: torch.Tensor,
+        rr_t: torch.Tensor,
+        rd_t: torch.Tensor,
+        anchor_t: torch.Tensor,
+        mask_t: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        B = qr.shape[0]
+        q_proc_r = F.softplus(self.log_q_r).unsqueeze(0)
+        q_proc_p = F.softplus(self.log_q_p).unsqueeze(0)
+
+        qr, qd = dual_quat_mul(qr, qd, rr_t, rd_t)
+        pr = pr + q_proc_r
+        pp = pp + q_proc_p
+
+        q_obs = F.normalize(self.anchor_q_proj(anchor_t).view(B, self.n_heads, 4), dim=-1, eps=1e-6)
+        p_obs = self.anchor_p_proj(anchor_t).view(B, self.n_heads, 3)
+
+        dot = (qr * q_obs).sum(dim=-1, keepdim=True)
+        q_obs_a = torch.where(dot < 0, -q_obs, q_obs)
+        p_pred = 2.0 * quat_mul(qd, quat_conj(qr))[..., 1:]
+
+        innov_r = 1.0 - dot.abs().clamp(0.0, 1.0)
+        innov_p = (p_obs - p_pred).norm(dim=-1, keepdim=True)
+        r_raw = self.r_net(torch.cat([innov_r, innov_p, pr.clamp_max(5.0), pp.clamp_max(5.0)], dim=-1))
+        R_r = F.softplus(r_raw[..., 0:1]) + 1e-4
+        R_p = F.softplus(r_raw[..., 1:2]) + 1e-4
+
+        Kr = (pr / (pr + R_r)) * mask_t
+        Kp = (pp / (pp + R_p)) * mask_t
+
+        qr = F.normalize((1.0 - Kr) * qr + Kr * q_obs_a, dim=-1, eps=1e-6)
+        p_fused = (1.0 - Kp) * p_pred + Kp * p_obs
+        qr, qd = pose_to_dual_quat(qr, p_fused)
+        return qr, qd, (1.0 - Kr) * pr, (1.0 - Kp) * pp
+
+    def step(
+        self,
+        x_t: torch.Tensor,
+        state: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+        anchor_t: torch.Tensor,
+        mask_t: torch.Tensor,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]]:
+        rr_t, rd_t = self.se3._step_dual_rotor(x_t)
+        qr, qd, pr, pp = self._kalman_step(*state, rr_t, rd_t, anchor_t, mask_t.view(-1, 1, 1))
+        return self.se3._readout(qr, qd), (qr, qd, pr, pp)
+
+    def forward(
+        self, x_seq: torch.Tensor, anchor_seq: torch.Tensor, anchor_mask: torch.Tensor
+    ) -> torch.Tensor:
+        B, T, _ = x_seq.shape
+        rr, rd = self.se3._step_dual_rotor(x_seq)
+        qr, qd, pr, pp = self.init_state(B, x_seq.device, x_seq.dtype)
+        outs = []
+        for t in range(T):
+            qr, qd, pr, pp = self._kalman_step(
+                qr, qd, pr, pp, rr[:, t], rd[:, t], anchor_seq[:, t], anchor_mask[:, t].view(B, 1, 1)
+            )
+            outs.append(self.se3._readout(qr, qd))
+        return torch.stack(outs, dim=1)
+
+
+class ObjectCentricSE3Matrix2D(nn.Module):
+    """Object-Centric 3D Scene Memory binding Dual-Quat SE(3) ego-pose to Matrix2D associative storage.
+
+    - Tracks ego-pose T_ego(t) via exact O(log T) parallel Dual-Quat SE(3) scan (or O(1) step()).
+    - Lifts local ego-frame object observations into WORLD frame (T_world = T_ego o T_local) and
+      writes them into Matrix2D (d_k x 12) keyed by object key.
+    - On query, recalls world pose from Matrix2D and transforms back into the robot's CURRENT ego
+      frame via exact SE(3) inverse (T_rel = T_ego^{-1} o T_world).
+    """
+
+    def __init__(self, in_dim: int = 32, d_k: int = 8):
+        super().__init__()
+        self.in_dim = in_dim
+        self.d_k = d_k
+        self.se3 = DualQuatSE3Layer(in_dim=in_dim, n_heads=2)
+        self.obj_q_proj = nn.Linear(in_dim, 4)
+        self.obj_p_proj = nn.Linear(in_dim, 3)
+        self.k_proj = nn.Linear(in_dim, d_k)
+        self.q_proj = nn.Linear(in_dim, d_k)
+        self.b_proj = nn.Linear(in_dim, 1)
+        self.out_proj = nn.Linear(12 + in_dim, in_dim)
+
+    def init_state(
+        self, batch_size: int, device: torch.device | None = None, dtype: torch.dtype | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        qr0, qd0 = self.se3.init_state(batch_size, device=device, dtype=dtype)
+        S0 = torch.zeros(batch_size, self.d_k, 12, device=device, dtype=dtype)
+        return qr0, qd0, S0
+
+    def step(
+        self, x_t: torch.Tensor, state: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+        B = x_t.shape[0]
+        qr_prev, qd_prev, S_prev = state
+        ego_feat, (qr, qd) = self.se3.step(x_t, (qr_prev, qd_prev))
+
+        eq_r, eq_d = qr[:, 0], qd[:, 0]
+        R_ego = quat_to_even_rot9(eq_r).view(B, 3, 3)
+        p_ego = 2.0 * quat_mul(eq_d, quat_conj(eq_r))[..., 1:]
+
+        oq = F.normalize(self.obj_q_proj(x_t), dim=-1, eps=1e-6)
+        R_loc = quat_to_even_rot9(oq).view(B, 3, 3)
+        p_loc = self.obj_p_proj(x_t)
+        R_world = torch.bmm(R_ego, R_loc).reshape(B, 9)
+        p_world = p_ego + torch.bmm(R_ego, p_loc.unsqueeze(-1)).squeeze(-1)
+        vt = torch.cat([R_world, p_world], dim=-1)
+
+        kt = F.normalize(self.k_proj(x_t), dim=-1, eps=1e-6)
+        qt = F.normalize(self.q_proj(x_t), dim=-1, eps=1e-6)
+        bt = torch.sigmoid(self.b_proj(x_t)).unsqueeze(-1)
+        kS = torch.bmm(kt.unsqueeze(1), S_prev)
+        S_next = S_prev + bt * torch.bmm(kt.unsqueeze(2), vt.unsqueeze(1) - kS)
+        rec = torch.bmm(qt.unsqueeze(1), S_next).squeeze(1)
+
+        R_rec = rec[..., :9].view(B, 3, 3)
+        p_rec = rec[..., 9:]
+        R_ego_T = R_ego.transpose(-1, -2)
+        R_rel = torch.bmm(R_ego_T, R_rec).reshape(B, 9)
+        p_rel = torch.bmm(R_ego_T, (p_rec - p_ego).unsqueeze(-1)).squeeze(-1)
+        rel_pose = torch.cat([R_rel, p_rel], dim=-1)
+        return self.out_proj(torch.cat([rel_pose, ego_feat], dim=-1)), (qr, qd, S_next)
+
+    def forward(self, x_seq: torch.Tensor) -> torch.Tensor:
+        B, T, _ = x_seq.shape
+        rr, rd = self.se3._step_dual_rotor(x_seq)
+        qr0, qd0 = self.se3.init_state(B, x_seq.device, x_seq.dtype)
+        qr_seq, qd_seq = dual_quat_scan_parallel(rr, rd, qr0, qd0)
+        ego_feat = self.se3._readout(qr_seq, qd_seq)
+
+        eq_r, eq_d = qr_seq[:, :, 0], qd_seq[:, :, 0]
+        R_ego = quat_to_even_rot9(eq_r).view(B, T, 3, 3)
+        p_ego = 2.0 * quat_mul(eq_d, quat_conj(eq_r))[..., 1:]
+
+        oq = F.normalize(self.obj_q_proj(x_seq), dim=-1, eps=1e-6)
+        R_loc = quat_to_even_rot9(oq).view(B, T, 3, 3)
+        p_loc = self.obj_p_proj(x_seq)
+        R_world = torch.matmul(R_ego, R_loc).reshape(B, T, 9)
+        p_world = p_ego + torch.matmul(R_ego, p_loc.unsqueeze(-1)).squeeze(-1)
+        val_world = torch.cat([R_world, p_world], dim=-1)
+
+        k = F.normalize(self.k_proj(x_seq), dim=-1, eps=1e-6)
+        q = F.normalize(self.q_proj(x_seq), dim=-1, eps=1e-6)
+        beta = torch.sigmoid(self.b_proj(x_seq))
+        S = torch.zeros(B, self.d_k, 12, device=x_seq.device, dtype=x_seq.dtype)
+        recalls = []
+        for t in range(T):
+            kt = k[:, t]
+            vt = val_world[:, t]
+            bt = beta[:, t].unsqueeze(-1)
+            kS = torch.bmm(kt.unsqueeze(1), S)
+            S = S + bt * torch.bmm(kt.unsqueeze(2), vt.unsqueeze(1) - kS)
+            recalls.append(torch.bmm(q[:, t].unsqueeze(1), S).squeeze(1))
+        rec_world = torch.stack(recalls, dim=1)
+
+        R_rec = rec_world[..., :9].view(B, T, 3, 3)
+        p_rec = rec_world[..., 9:]
+        R_ego_T = R_ego.transpose(-1, -2)
+        R_rel = torch.matmul(R_ego_T, R_rec).reshape(B, T, 9)
+        p_rel = torch.matmul(R_ego_T, (p_rec - p_ego).unsqueeze(-1)).squeeze(-1)
+        return self.out_proj(torch.cat([R_rel, p_rel, ego_feat], dim=-1))

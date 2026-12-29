@@ -1,0 +1,19 @@
+# Produced by: python -u evidence/saryu_kalman_obj_se3_verify.py (CPU, 3 seeds: 0, 1, 2)
+=== TEST A (Gap 2): Neural EKF (KalmanDualQuatSE3) under Variable Blackouts + 30% Outlier Landmarks (3 seeds) ===
+Model (trained T=24)           | Params |  T=24 deg/relP |  T=64 deg/relP | T=128 deg/relP
+------------------------------------------------------------------------------------------
+Open-Loop Dual-Quat SE(3)      |  3.0k |    24.7°/0.306 |    39.5°/0.423 |    55.2°/0.580
+GRU (+ outlier landmarks)      |  7.4k |   105.7°/0.650 |   122.1°/0.710 |   126.0°/0.766
+2L Transformer (+ outliers)    | 18.2k |    87.9°/0.645 |   125.9°/0.808 |   126.8°/0.873
+Fixed-Gain ClosedLoop SE(3)    |  4.3k |    23.6°/0.292 |    35.1°/0.378 |    43.7°/0.499
+Kalman Neural-EKF SE(3)        |  4.4k |    22.0°/0.222 |    32.3°/0.268 |    42.5°/0.308
+
+=== TEST B (Gap 1): Object-Centric 3D Scene Memory (Query Object in CURRENT Ego Frame after 1x/4x/8x, 3 seeds) ===
+Model (trained T=12)           | Params |      1x (T=12) |      4x (T=48) |      8x (T=96)
+------------------------------------------------------------------------------------------
+GRU                            |  7.9k |   126.1°/0.793 |   128.1°/0.876 |   128.4°/0.945
+2L Causal Transformer          | 18.7k |   124.9°/0.941 |   125.2°/0.989 |   127.9°/0.999
+Uncoupled SE(3) || Matrix2D    |  7.6k |   105.4°/0.925 |   111.5°/0.992 |   119.3°/1.032
+Coupled Obj-SE(3)<->Matrix2D   |  5.0k |    17.5°/0.027 |    17.4°/0.030 |    17.3°/0.039
+
+Done in 1665.4s on CPU.

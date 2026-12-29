@@ -13,7 +13,9 @@ import torch.nn.functional as F
 from robotics.saryu_jepa.spinor_se3 import (
     ClosedLoopDualQuatSE3Layer,
     DualQuatSE3Layer,
+    KalmanDualQuatSE3Layer,
     LieSpin3Layer,
+    ObjectCentricSE3Matrix2D,
     SaryuHybridO3SE3Layer,
     dual_quat_to_pose,
     quat_to_even_rot9,
@@ -93,3 +95,44 @@ def test_hybrid_o3_se3_grad_flow():
     y.pow(2).mean().backward()
     assert layer.se3.v_proj.weight.grad.abs().sum().item() > 0
     assert layer.hh.out_proj.weight.grad.abs().sum().item() > 0
+
+
+def test_kalman_se3_forward_step_parity_and_grads():
+    torch.manual_seed(4)
+    layer = KalmanDualQuatSE3Layer(in_dim=16, n_heads=2)
+    x = torch.randn(2, 24, 16)
+    anchor = torch.randn(2, 24, 16)
+    mask = torch.zeros(2, 24)
+    mask[:, 7::8] = 1.0
+
+    y_fwd = layer(x, anchor, mask)
+    st = layer.init_state(2)
+    ys = []
+    for t in range(24):
+        yt, st = layer.step(x[:, t], st, anchor[:, t], mask[:, t])
+        ys.append(yt)
+    y_step = torch.stack(ys, dim=1)
+    assert (y_fwd - y_step).abs().max().item() < 1e-5
+
+    y_fwd.pow(2).mean().backward()
+    assert layer.log_q_r.grad is not None and layer.log_q_r.grad.abs().sum().item() > 0
+    assert layer.r_net[0].weight.grad is not None and layer.r_net[0].weight.grad.abs().sum().item() > 0
+
+
+def test_object_centric_se3_matrix2d_forward_step_parity_and_grads():
+    torch.manual_seed(5)
+    layer = ObjectCentricSE3Matrix2D(in_dim=16, d_k=8)
+    x = torch.randn(2, 32, 16)
+
+    y_fwd = layer(x)
+    st = layer.init_state(2)
+    ys = []
+    for t in range(32):
+        yt, st = layer.step(x[:, t], st)
+        ys.append(yt)
+    y_step = torch.stack(ys, dim=1)
+    assert (y_fwd - y_step).abs().max().item() < 1e-5
+
+    y_fwd.pow(2).mean().backward()
+    assert layer.se3.w_proj.weight.grad.abs().sum().item() > 0
+    assert layer.k_proj.weight.grad.abs().sum().item() > 0
