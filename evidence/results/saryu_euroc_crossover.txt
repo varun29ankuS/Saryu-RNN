@@ -1,0 +1,19 @@
+=== #68 EUROC 2x2 CROSSOVER ABLATION (4 held-out difficult flights, 3 seeds, T=256) ===
+
+--- CLEAN (0% outliers) ---
+Calib x Gate Cell                              |    T=248 (Mid-Gap) |   T=256 (Post-Fix)
+----------------------------------------------------------------------------------------
+1. Debiased Classical Calib + Classical Gate   |       6.5° / 0.12m |       4.5° / 0.09m
+2. Debiased Classical Calib + Learned Gate     |       6.6° / 0.14m |       4.4° / 0.11m
+3. Learned 42p Calib + Classical Gate          |       7.0° / 0.13m |       4.7° / 0.10m
+4. Learned 42p Calib + Learned Gate (158p)     |       6.9° / 0.16m |       4.9° / 0.12m
+
+--- CORRUPTED (30% unlabeled outliers) ---
+Calib x Gate Cell                              |    T=248 (Mid-Gap) |   T=256 (Post-Fix)
+----------------------------------------------------------------------------------------
+1. Debiased Classical Calib + Classical Gate   |       8.5° / 0.25m |       6.3° / 0.19m
+2. Debiased Classical Calib + Learned Gate     |       8.9° / 0.28m |       7.2° / 0.23m
+3. Learned 42p Calib + Classical Gate          |       9.5° / 0.25m |       6.8° / 0.17m
+4. Learned 42p Calib + Learned Gate (158p)     |      10.0° / 0.34m |       8.5° / 0.28m
+
+Done in 877.6s on CPU.

@@ -22,7 +22,7 @@
 \newcommand{\norm}[1]{\left\|#1\right\|}
 
 \title{\textbf{Factorized Geometric State-Space Models:\\Direct-Gauge $\SE(3)$, Directed Manifold Coupling,\\and Curvature-Specialized Recurrent Memory}\\[4pt]
-\large Technical Report --- Draft v2 (Corrected)}
+\large Technical Report --- Draft v3 (With Adversarial Controls \& Falsifications)}
 \author{Varun Sharma}
 \date{30 December 2026}
 
@@ -169,28 +169,30 @@ Lie-Spin(3) (no dual) & 2.2k & $20.3^\circ$/0.702 & $123.0^\circ$/1.035 & $\Spin
 \end{tabular}}
 \end{table}
 
-\subsection{Directed Coupling vs.\ Uncoupled Parallel Concatenation}
-Table~\ref{tab:directed_coupling} compares directed geometric coupling against uncoupled parallel concatenation on two coupled tasks (noting that the uncoupled controls lack an explicit frame-change mechanism; adding a generic learned bilinear/MLP coupling control is planned for the conference revision):
+\subsection{Directed Coupling vs.\ Uncoupled and Generic Learned Controls (\#59B, \#60, \#67)}
+Table~\ref{tab:directed_coupling} compares explicit directed geometric coupling against both uncoupled parallel concatenation and parameter-larger generic learned coupling (2-layer MLP and bilinear fusion of the exact same manifolds; \#67):
 \begin{enumerate}[leftmargin=*,itemsep=1pt,topsep=2pt]
-  \item \textbf{Object-Centric 3D Scene Memory (\#59B):} Glimpse 4 static 3D objects in local ego-frame at $t=0\dots 3$, wander blindly in $\SE(3)$ for up to $T=96$ ($8\times$), and predict a queried object's 3D pose in the \emph{current} ego frame. Uncoupled $\SE(3) \| \mathrm{Matrix2D}$ fails ($105.4^\circ/0.925$ at $1\times \to 119.3^\circ/1.032$ at $8\times$), whereas \texttt{ObjectCentricSE3Matrix2D} holds $17.5^\circ/0.027$ ($1\times$) $\to 17.3^\circ/0.039$ ($8\times$).
-  \item \textbf{Hybrid Non-Smooth Contact/Slip/Jam Physics (\#60):} Commanded 3D twists pass through a hidden 6-state $S_3$ contact regime (\texttt{FREE} $1.0/1.0$, \texttt{SLIP} $0.5/0.25$, \texttt{JAM} $0.0/0.0$) driven by sparse tactile transitions. Smooth $\SE(3)$ alone ($50.2^\circ/0.57$ at $1\times \to 126.1^\circ/1.23$ at $8\times$) and uncoupled $\mathrm{PureHH} \| \SE(3)$ ($48.7^\circ/0.55 \to 125.2^\circ/1.20$) collapse, whereas \texttt{ContactGatedSE3Layer} holds $2.0^\circ/0.02$ ($1\times$) $\to 8.0^\circ/0.08$ ($8\times$) and $100.0\%$ mode accuracy.
+  \item \textbf{Object-Centric 3D Scene Memory (\#59B, \#67A):} Glimpse 4 static 3D objects in local ego-frame at $t=0\dots 3$, wander blindly in $\SE(3)$ for up to $T=96$ ($8\times$), and predict a queried object's 3D pose in the \emph{current} ego frame. Uncoupled $\SE(3) \| \mathrm{Matrix2D}$ ($119.3^\circ/1.032$ at $8\times$), $2.3\times$-larger Generic MLP coupling ($118.1^\circ/0.857$), and $2.6\times$-larger Generic Bilinear coupling ($112.5^\circ/1.012$) all collapse, whereas $5.0\text{k}$ \texttt{ObjectCentricSE3Matrix2D} holds $17.5^\circ/0.027$ ($1\times$) $\to 17.3^\circ/0.039$ ($8\times$)---proving the explicit $\SE(3)$ group-action frame change is strictly required.
+  \item \textbf{Hybrid Non-Smooth Contact/Slip/Jam Physics (\#60, \#67B):} Commanded 3D twists pass through a hidden 6-state $S_3$ contact regime (\texttt{FREE} $1.0/1.0$, \texttt{SLIP} $0.5/0.25$, \texttt{JAM} $0.0/0.0$) driven by sparse tactile transitions. Uncoupled $\mathrm{PureHH} \| \SE(3)$ ($125.2^\circ/1.20$ at $8\times$) and Generic Post-MLP fusion ($123.6^\circ/1.04$) both collapse. Feeding \texttt{PureHH} \emph{before} the $\SE(3)$ scan via a Generic Pre-MLP ($7.7\text{k}$) recovers $19.1^\circ/0.20$ ($100\%$ mode), isolating causal pre-scan directionality as the primary mechanism, while our explicit multiplicative compliance gate (\texttt{ContactGatedSE3Layer}, $5.6\text{k}$) cuts remaining error a further $2.4\times$--$2.5\times$ to $8.0^\circ/0.08$ ($100\%$ mode) with $27\%$ fewer parameters.
 \end{enumerate}
 
 \begin{table}[H]
 \centering
-\caption{Directed geometric coupling vs.\ uncoupled parallel controls (3 seeds, $T=12 \to 8\times\, T=96$, CPU). Sources: \texttt{saryu\_kalman\_obj\_se3\_verify.txt} and \texttt{saryu\_contact\_gated\_se3\_verify.txt}.}
+\caption{Directed geometric coupling vs.\ uncoupled and generic MLP/bilinear controls (3 seeds, $T=12 \to 8\times\, T=96$, CPU). Sources: \texttt{saryu\_kalman\_obj\_se3\_verify.txt}, \texttt{saryu\_contact\_gated\_se3\_verify.txt}, \texttt{saryu\_generic\_coupling\_control.txt}.}
 \label{tab:directed_coupling}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{lrrr@{\hspace{14pt}}lrrr}
 \toprule
 \multicolumn{4}{c}{\textbf{Object-Centric 3D Memory ($T=12 \to 96$)}} & \multicolumn{4}{c}{\textbf{Hybrid Contact/Slip/Jam ($T=12 \to 96$)}} \\
 \cmidrule(r){1-4} \cmidrule(l){5-8}
-Model & Params & $1\times$ & $8\times$ & Model & Params & $1\times$ & $8\times$ \\
+Model / Coupling & Params & $1\times$ & $8\times$ & Model / Coupling & Params & $1\times$ & $8\times$ \\
 \midrule
 GRU & 7.9k & $126.1^\circ$/0.793 & $128.4^\circ$/0.945 & GRU & 7.2k & $76.5^\circ$/0.80$\mid$99.9\% & $127.9^\circ$/1.01$\mid$70.6\% \\
 2L Transformer & 18.7k & $124.9^\circ$/0.941 & $127.9^\circ$/0.999 & 2L Transformer & 18.1k & $76.4^\circ$/0.82$\mid$57.4\% & $126.4^\circ$/0.99$\mid$14.8\% \\
 Uncoupled $\SE(3)\|\mathrm{Mat2D}$ & 7.6k & $105.4^\circ$/0.925 & $119.3^\circ$/1.032 & Uncoupled $\mathrm{HH}\|\SE(3)$ & 5.1k & $48.7^\circ$/0.55$\mid$100\% & $125.2^\circ$/1.20$\mid$71.2\% \\
-\textbf{Obj-$\SE(3)\leftrightarrow$Mat2D} & \textbf{5.0k} & \textbf{17.5$^\circ$/0.027} & \textbf{17.3$^\circ$/0.039} & \textbf{ContactGatedSE3} & \textbf{5.6k} & \textbf{2.0$^\circ$/0.02$\mid$100\%} & \textbf{8.0$^\circ$/0.08$\mid$100\%} \\
+Generic MLP ($\SE(3)\to\mathrm{Mat2D}$) & 11.7k & $109.2^\circ$/0.804 & $118.1^\circ$/0.857 & Generic Post-MLP($\mathrm{HH},\SE(3)$) & 6.2k & $47.5^\circ$/0.53$\mid$100\% & $123.6^\circ$/1.04$\mid$74.0\% \\
+Generic Bilinear ($\SE(3)\ast\mathrm{Mat2D}$) & 12.8k & $103.7^\circ$/0.904 & $112.5^\circ$/1.012 & Generic Pre-MLP($\mathrm{HH}\to\SE(3)$) & 7.7k & $5.0^\circ$/0.07$\mid$100\% & $19.1^\circ$/0.20$\mid$100\% \\
+\textbf{Explicit $\SE(3)\leftrightarrow$Mat2D} & \textbf{5.0k} & \textbf{17.5$^\circ$/0.027} & \textbf{17.3$^\circ$/0.039} & \textbf{Explicit ContactGatedSE3} & \textbf{5.6k} & \textbf{2.0$^\circ$/0.02$\mid$100\%} & \textbf{8.0$^\circ$/0.08$\mid$100\%} \\
 \bottomrule
 \end{tabular}}
 \end{table}
@@ -216,8 +218,8 @@ Lie-Spin(3) ($\SU(2)$) & 1.4k & 0.35 / 81.2\% & 23.33 / 45.3\% & 47.08 / 46.7\% 
 \end{tabular}
 \end{table}
 
-\paragraph{Crucial task qualifications.}
-While all five neural models perform comparably at $1\times$ and diverge sharply at $8\times$---with $0.9\text{k}$ projective $\SL(2,\R)$ reducing depth MAE by $18\times$--$22\times$ relative to GRU, Transformer, PureHH, and Lie-Spin(3)---two qualifications apply: (1)~because every sampled walk is valid, depth equals $\#\text{push} - \#\text{pop}$, which a trivial $+1/-1$ scalar counter solves to $0.00$ MAE; thus this task alone does \emph{not} prove hyperbolic geometry is necessary for depth, and a harder task (such as full ancestor-path or post-pop stack-top recall) is required; (2)~GRU retains $98.3\%$ root-branch accuracy at $8\times$ despite poor depth MAE.
+\paragraph{Direct falsification on Dyck-2 / Free-Group $F_2$ stack-top recall (\#66).}
+To test whether projective $\SL(2,\R)$ actually learns a non-abelian free-group stack rather than using hyperbolic radius as a smooth counter, we ran a 3-seed Dyck-2 control (\texttt{PUSH\_L}, \texttt{PUSH\_R}, \texttt{POP\_L}, \texttt{POP\_R} with 44\% pop frequency; \texttt{saryu\_sl2r\_stack\_verify.txt}) measuring Depth MAE, overall/pop-exposed Stack-Top accuracy, and Root-Branch accuracy at $8\times$ ($T=96$). A trivial $0.4\text{k}$ \textbf{Scalar Counter} achieves $0.08$ Depth MAE at $8\times$ (confirming depth alone is abelian) while failing pop-exposed stack-top ($61.4\%$). Crucially, unconstrained $1.2\text{k}$ \textbf{Hyperbolic $\SL(2,\R)$} also fails pop-exposed stack-top at $8\times$ ($3.99$ Depth MAE, $61.2\%$ pop-exposed top, $62.6\%$ root), trailing $3.9\text{k}$ GRU ($5.70$ Depth MAE, $70.1\%$ pop-exposed top, $93.2\%$ root), while PureHH ($57.0\%$) and Lie-Spin(3) ($58.1\%$) collapse to chance. Even though $F_2$ embeds faithfully in $\SL(2,\R)$, gradient descent from random initialization does not learn exact inverse cancellation $M(\text{POP}) M(\text{PUSH}) = I$, and negative curvature exponentially amplifies small cancellation residuals over long push/pop excursions. We therefore treat projective $\SL(2,\R)$ strictly as an efficient depth/scale transport primitive rather than a learned pushdown stack.
 
 % ======================================================================================
 \section{Real-Trajectory Validation: EuRoC MAV Audit (\#62--\#63)}
@@ -254,8 +256,8 @@ Corrupted fixes & Classical Residual-Gated EKF (FIXED, datasheet $\sigma$) & 42+
 \end{tabular}}
 \end{table}
 
-\paragraph{What survives honestly.}
-(1)~Unconstrained \texttt{DualQuatSE3} suffered small-angle scale wrap-around ($6.0^\circ \to 93.3^\circ$); direct-gauge readout eliminates this failure mode. (2)~Without being supplied datasheet sensor noise $\sigma$ or hand-set $Q/R$ matrices, the 158-parameter differentiable \texttt{DirectGaugeKalmanSE3} learns calibration, process noise, and outlier rejection end-to-end from $1.6\text{ s}$ trajectories and \textbf{roughly matches the properly fixed classical EKF} ($0.13$--$0.16\text{ m}$ vs.\ $0.13$--$0.15\text{ m}$ clean; $0.50$--$0.53\text{ m}$ vs.\ $0.40$--$0.57\text{ m}$ under 30\% unlabeled outliers), while outperforming a 7.4k GRU by $10\times$--$38\times$.
+\paragraph{What survives honestly (and 2$\times$2 crossover ablation, \#68).}
+(1)~Unconstrained \texttt{DualQuatSE3} suffered small-angle scale wrap-around ($6.0^\circ \to 93.3^\circ$); direct-gauge readout eliminates this failure mode. (2)~Without being supplied datasheet sensor noise $\sigma$ or hand-set $Q/R$ matrices, the 158-parameter differentiable \texttt{DirectGaugeKalmanSE3} learns calibration, process noise, and outlier rejection end-to-end from $1.6\text{ s}$ trajectories and \textbf{roughly matches the properly fixed classical EKF} ($0.13$--$0.16\text{ m}$ vs.\ $0.13$--$0.15\text{ m}$ clean; $0.50$--$0.53\text{ m}$ vs.\ $0.40$--$0.57\text{ m}$ under 30\% unlabeled outliers), while outperforming a 7.4k GRU by $10\times$--$38\times$. (3)~A 3-seed $2\times 2$ crossover (\texttt{saryu\_euroc\_crossover.txt}, $T=248$/$256$) isolates calibration from gating cleanly: swapping debiased classical calibration for learned 42-param calibration costs $+0.2^\circ$/$+1\text{ cm}$ clean ($4.5^\circ/0.09\text{m} \to 4.7^\circ/0.10\text{m}$ at $T=256$) and matches under 30\% outliers ($6.3^\circ/0.19\text{m} \to 6.8^\circ/0.17\text{m}$); swapping the hand-tuned $3.5\sigma$ gate for the 116-param learned Kalman gate costs $+0.0^\circ$/$+2\text{ cm}$ clean ($4.4^\circ/0.11\text{m}$) and $+0.9^\circ$/$+4\text{ cm}$ under 30\% outliers ($7.2^\circ/0.23\text{m}$); learning both jointly stays within $0.4^\circ$/$3\text{ cm}$ clean ($4.9^\circ/0.12\text{m}$) and $2.2^\circ$/$9\text{ cm}$ corrupted ($8.5^\circ/0.28\text{m}$).
 
 % ======================================================================================
 \section{Exploratory Closed-Loop 3D Occluded Docking (\#64)}
@@ -293,7 +295,7 @@ The component ablations cleanly separate each module's role: (i)~removing explic
   \item \textbf{Frozen-vision LIBERO-10 A/B (\#61):} Adding a zero-init \texttt{ContactGatedSE3Layer} residual to frozen-\texttt{DINOv3} \texttt{Saryu-Fast} gave $22/50$ vs.\ $22/50$ rollouts on 1$\times$ T4 (no difference detected at $n=50$; 95\% CI roughly $\pm 14$ pts) while increasing training time $1.75\times$ ($29.1$ vs.\ $16.6\text{ min}$). LIBERO provides exact noiseless world-frame end-effector pose at every step, so visual representation quality is the dominant bottleneck.
   \item \textbf{Saturated nonlinear observations (\#57, Test~2):} Under a saturating 16D \texttt{SiLU}$\to$\texttt{tanh} encoder with zero raw $(\omega, v)$, open-loop \texttt{DualQuatSE3} beat GRU/Transformer $2\times$ at $1\times$--$4\times$ ($57.2^\circ/0.634$ vs.\ $122^\circ/0.95$) but drifted to $106.5^\circ/0.939$ by $16\times$ without loop-closure resets.
   \item \textbf{Optimization vs.\ representation on $S_4$ (\#56):} Neither \texttt{Lie-Spin(3)} ($7.4\%$) nor $\Spin^c(3)$ ($4.7\%$) learned $S_4$ from random initialization despite $S_4$ embedding faithfully in $\SO(3)$; understanding why gradient descent struggles there remains open.
-  \item \textbf{Next steps:} Testing raw 200~Hz gravity-coupled EuRoC \texttt{imu0} streams, adding generic bilinear/MLP coupling controls to Table~\ref{tab:directed_coupling}, testing $\SL(2,\R)$ on stack-top/full-path recall tasks that a scalar counter cannot solve, and inviting independent external replication of \texttt{evidence/saryu\_euroc\_audit.py}.
+  \item \textbf{Next steps:} Testing raw 200~Hz gravity-coupled EuRoC \texttt{imu0} streams, exploring inverse-paired or explicitly regularized $\SL(2,\R)$ generators for stack tracking, and inviting independent external replication of \texttt{evidence/saryu\_euroc\_audit.py}.
 \end{itemize}
 
 \section{Conclusion}

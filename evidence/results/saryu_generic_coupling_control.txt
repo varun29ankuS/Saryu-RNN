@@ -1,0 +1,17 @@
+=== #67 PART A: GENERIC COUPLING CONTROL ON #59B OBJECT-CENTRIC 3D MEMORY (3 seeds, T=12 -> 8x) ===
+Coupling Mechanism                 | Params |       1x (T=12) |       4x (T=48) |       8x (T=96)
+------------------------------------------------------------------------------------------------
+Uncoupled SE(3) || Mat2D           |  7.6k |    105.4°/0.925 |    111.5°/0.992 |    119.3°/1.032
+Generic MLP-Coupled SE(3)->Mat2D   | 11.7k |    109.2°/0.804 |    114.9°/0.787 |    118.1°/0.857
+Generic Bilinear SE(3)*Mat2D       | 12.8k |    103.7°/0.904 |    107.6°/0.993 |    112.5°/1.012
+Explicit SE(3)<->Mat2D (Group)     |  5.0k |     17.5°/0.027 |     17.4°/0.030 |     17.3°/0.039
+
+=== #67 PART B: GENERIC COUPLING CONTROL ON #60 CONTACT/SLIP/JAM SE(3) (3 seeds, T=12 -> 8x) ===
+Coupling Mechanism                 | Params |     1x (deg/relP|M) |     4x (deg/relP|M) |     8x (deg/relP|M)
+------------------------------------------------------------------------------------------------------------
+Uncoupled PureHH || SE(3)          |  5.1k |   48.7°/0.55|100.0% |  115.3°/1.00| 88.2% |  125.2°/1.20| 71.2%
+Generic Post-MLP(HH, SE(3))        |  6.2k |   47.5°/0.53|100.0% |  114.4°/0.91| 93.2% |  123.6°/1.04| 74.0%
+Generic Pre-MLP(HH->SE(3) in)      |  7.7k |    5.0°/0.07|100.0% |   11.5°/0.14|100.0% |   19.1°/0.20|100.0%
+Explicit ContactGatedSE3           |  5.6k |    2.0°/0.02|100.0% |    4.9°/0.05|100.0% |    8.0°/0.08|100.0%
+
+Done in 684.5s on CPU.
