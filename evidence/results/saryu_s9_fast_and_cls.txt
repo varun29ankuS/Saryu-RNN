@@ -60,10 +60,16 @@
 | v2      | DINOv3@128 + SigLIP 1     |     3.67M |   16.0 min | 11.60 ms (258.6 Hz) |  26.0% (13/50) |
 | v3      | + Gauge + (u,v) + TE      |     3.70M |   16.6 min | 11.45 ms (262.0 Hz) |  44.0% (22/50) |
 | v4      | SigLIP 2@224 + Gauge+(u,v)|     4.03M |   19.4 min | 17.36 ms (172.8 Hz) |  12.0% (6/50)  |
+| v5      | v3 + ContactGatedSE3 res. |     3.91M |   29.1 min | 13.07 ms (229.5 Hz) |  44.0% (22/50) |
 # v3 per-task: t0=3/5, t1=4/5, t2=1/5, t3=3/5, t4=0/5, t5=5/5, t6=1/5, t7=3/5, t8=0/5, t9=2/5.
 # v4 per-task: t0=0/5, t1=1/5, t2=2/5, t3=0/5, t4=0/5, t5=1/5, t6=0/5, t7=0/5, t8=2/5, t9=0/5.
+# v5 per-task: t0=2/5, t1=3/5, t2=4/5, t3=5/5, t4=3/5, t5=0/5, t6=1/5, t7=0/5, t8=1/5, t9=3/5 (run: s9-fast-spinor-l10-18k).
 # Conclusion:
 #   - Gauge Norm + Explicit (u,v) + TE transferred from CPU to real 3D MuJoCo (+18.0 pts, 26% -> 44%,
 #     breaking our Stage-4 frozen-vision 33% ceiling by +11 pts in 16.6 min at 262.0 Hz).
 #   - Frozen SigLIP 2 ViT vision regressed to 12.0% (loses local edge/grasp geometry vs DINOv3 ConvNeXt).
+#   - Adding ContactGatedSE3Layer as a zero-init residual (v5) tied v3 exactly at 44.0% (22/50) while
+#     costing 1.75x training time (29.1 vs 16.6 min) and +1.62 ms latency (229.5 vs 262.0 Hz): LIBERO
+#     already supplies exact noiseless world-frame eef_pos/eef_quat every step, and the bottleneck in
+#     Saryu-Fast is frozen DINOv3@128 vision, not 6-DoF dead-reckoning.
 #   - Breaking 70-90% on LIBERO-10 still requires fine-tuned local vision features (e.g., pruned L1-L3 CNN).

@@ -36,6 +36,7 @@ if ROOT not in sys.path:
 
 from robotics.saryu_jepa.householder_plus import HouseholderMatrixMemory
 from robotics.saryu_jepa.kfac import LazyKFAC
+from robotics.saryu_jepa.spinor_se3 import ContactGatedSE3Layer
 
 
 def gauge_norm_img(img: torch.Tensor) -> torch.Tensor:
@@ -250,9 +251,11 @@ class SaryuFastSpatialPolicy(nn.Module):
         d_model: int = 256,
         mem_heads: int = 8,
         n_patches: int = 98,
+        use_spinor_se3: bool = False,
     ) -> None:
         super().__init__()
         self.d_model = d_model
+        self.use_spinor_se3 = use_spinor_se3
         self.pooler = SpatialTokenPooler(vis_dim=vis_dim, text_dim=text_dim, d_model=d_model, n_queries=8, n_patches=n_patches)
         self.hist_enc = nn.Sequential(
             nn.Linear(hist_vis_dim + proprio_dim, d_model),
@@ -263,6 +266,15 @@ class SaryuFastSpatialPolicy(nn.Module):
         self.memory = HouseholderMatrixMemory(
             latent_dim=d_model, action_dim=action_dim, mem_dim=d_model, n_layers=2, n_heads=mem_heads
         )
+        if use_spinor_se3:
+            # Zero-init residual ContactGatedSE3 branch (never shrinks Matrix2D width; exact no-op at step 0!)
+            self.spinor_se3 = ContactGatedSE3Layer(in_dim=d_model + action_dim, d_hh=32, n_se3_heads=4)
+            self.spinor_out = nn.Linear(d_model + action_dim, d_model)
+            nn.init.zeros_(self.spinor_out.weight)
+            nn.init.zeros_(self.spinor_out.bias)
+        else:
+            self.spinor_se3 = None
+            self.spinor_out = None
         self.proprio_proj = nn.Linear(proprio_dim, d_model)
         self.text_proj = nn.Linear(text_dim, d_model)
         self.fuse = nn.Sequential(
@@ -275,6 +287,13 @@ class SaryuFastSpatialPolicy(nn.Module):
     def encode_hist(self, pool_hist: torch.Tensor, st_hist: torch.Tensor) -> torch.Tensor:
         return self.hist_enc(torch.cat([pool_hist.float(), st_hist.float()], dim=-1))
 
+    def run_memory(self, z_h: torch.Tensor, ap_h: torch.Tensor, keep: Optional[torch.Tensor] = None) -> torch.Tensor:
+        s_seq = self.memory(z_h, ap_h, keep=keep)
+        if self.spinor_se3 is not None:
+            sp_in = torch.cat([z_h.float(), ap_h.float()], dim=-1)
+            s_seq = s_seq + self.spinor_out(self.spinor_se3(sp_in))
+        return s_seq
+
     def build_cond(self, spatial_t: torch.Tensor, st_t: torch.Tensor, txt_pool: torch.Tensor, s_t: torch.Tensor) -> torch.Tensor:
         v_t = self.pooler(spatial_t, txt_pool)
         p_t = self.proprio_proj(st_t.float())
@@ -282,10 +301,18 @@ class SaryuFastSpatialPolicy(nn.Module):
         return self.fuse(torch.cat([v_t, s_t.float(), p_t, l_t], dim=-1))
 
     def init_memory(self, batch_size: int, device: torch.device):
-        return self.memory.init_state(batch_size, device)
+        m_st = self.memory.init_state(batch_size, device)
+        if self.spinor_se3 is not None:
+            return (m_st, self.spinor_se3.init_state(batch_size, device=device))
+        return m_st
 
     def step_memory(self, pool_t: torch.Tensor, st_t: torch.Tensor, a_prev: torch.Tensor, state):
         z_t = self.encode_hist(pool_t, st_t)
+        if self.spinor_se3 is not None:
+            m_st, sp_st = state
+            s_m, m_next = self.memory.step(z_t, a_prev.float(), m_st)
+            s_sp, sp_next = self.spinor_se3.step(torch.cat([z_t.float(), a_prev.float()], dim=-1), sp_st)
+            return s_m + self.spinor_out(s_sp), (m_next, sp_next)
         return self.memory.step(z_t, a_prev.float(), state)
 
 
@@ -305,54 +332,55 @@ class ModelEMA:
 
 def run_cpu_smoke() -> None:
     """Fast local CPU verification: shapes, Lazy K-FAC step, 2-step ODE, and <1e-4 train==step parity."""
-    torch.manual_seed(0)
-    pol = SaryuFastSpatialPolicy(d_model=128, mem_heads=4, n_patches=98)
-    n_p = sum(p.numel() for p in pol.parameters())
-    opt = LazyKFAC(pol, lr=1e-3, cov_every=2, inv_every=4)
+    for use_sp in (False, True):
+        torch.manual_seed(0)
+        pol = SaryuFastSpatialPolicy(d_model=128, mem_heads=4, n_patches=98, use_spinor_se3=use_sp)
+        n_p = sum(p.numel() for p in pol.parameters())
+        opt = LazyKFAC(pol, lr=1e-3, cov_every=2, inv_every=4)
 
-    B, T = 4, 8
-    sp = torch.randn(B, 98, 384)
-    ph = torch.randn(B, T, 768)
-    sh = torch.randn(B, T, 8)
-    ah = torch.randn(B, T, 7)
-    tp = torch.randn(B, 768)
-    ch = torch.randn(B, 10, 7)
+        B, T = 4, 8
+        sp = torch.randn(B, 98, 384)
+        ph = torch.randn(B, T, 768)
+        sh = torch.randn(B, T, 8)
+        ah = torch.randn(B, T, 7)
+        tp = torch.randn(B, 768)
+        ch = torch.randn(B, 10, 7)
 
-    # 1. Verify Lazy K-FAC training steps
-    t0 = time.perf_counter()
-    for _ in range(4):
-        z_h = pol.encode_hist(ph, sh)
-        s_t = pol.memory(z_h, ah)[:, -1]
-        cond = pol.build_cond(sp, sh[:, -1], tp, s_t)
-        loss, lb = pol.head.loss(cond, ch)
-        opt.zero_grad()
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(pol.parameters(), 1.0)
-        opt.step()
-    ms_step = (time.perf_counter() - t0) * 1000.0 / 4.0
-    opt.close()
+        # 1. Verify Lazy K-FAC training steps
+        t0 = time.perf_counter()
+        for _ in range(4):
+            z_h = pol.encode_hist(ph, sh)
+            s_t = pol.run_memory(z_h, ah)[:, -1]
+            cond = pol.build_cond(sp, sh[:, -1], tp, s_t)
+            loss, lb = pol.head.loss(cond, ch)
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(pol.parameters(), 1.0)
+            opt.step()
+        ms_step = (time.perf_counter() - t0) * 1000.0 / 4.0
+        opt.close()
 
-    # 2. Verify exact train == step memory parity (<1e-4)
-    pol.eval()
-    with torch.no_grad():
-        z_h = pol.encode_hist(ph, sh)
-        s_par = pol.memory(z_h, ah)
-        st = pol.init_memory(B, sp.device)
-        s_steps = []
-        for t in range(T):
-            s_cur, st = pol.step_memory(ph[:, t], sh[:, t], ah[:, t], st)
-            s_steps.append(s_cur)
-        s_seq = torch.stack(s_steps, dim=1)
-        parity = (s_par - s_seq).abs().max().item()
-        act_2st = pol.head.sample(pol.build_cond(sp, sh[:, -1], tp, s_seq[:, -1]), flow_steps=2)
+        # 2. Verify exact train == step memory parity (<1e-4)
+        pol.eval()
+        with torch.no_grad():
+            z_h = pol.encode_hist(ph, sh)
+            s_par = pol.run_memory(z_h, ah)
+            st = pol.init_memory(B, sp.device)
+            s_steps = []
+            for t in range(T):
+                s_cur, st = pol.step_memory(ph[:, t], sh[:, t], ah[:, t], st)
+                s_steps.append(s_cur)
+            s_seq = torch.stack(s_steps, dim=1)
+            parity = (s_par - s_seq).abs().max().item()
+            act_2st = pol.head.sample(pol.build_cond(sp, sh[:, -1], tp, s_seq[:, -1]), flow_steps=2)
 
-    assert parity < 1e-4, f"Parity failed: {parity}"
-    assert act_2st.shape == (B, 10, 7)
-    print(
-        f"Saryu-Fast CPU smoke PASS | params={n_p/1e6:.2f}M | {ms_step:.1f} ms/step | "
-        f"train==step parity={parity:.2e} | 2-step ODE shape={tuple(act_2st.shape)}",
-        flush=True,
-    )
+        assert parity < 1e-4, f"Parity failed (use_spinor_se3={use_sp}): {parity}"
+        assert act_2st.shape == (B, 10, 7)
+        print(
+            f"Saryu-Fast CPU smoke PASS (use_spinor_se3={use_sp}) | params={n_p/1e6:.2f}M | {ms_step:.1f} ms/step | "
+            f"train==step parity={parity:.2e} | 2-step ODE shape={tuple(act_2st.shape)}",
+            flush=True,
+        )
 
 
 def main() -> None:
@@ -378,6 +406,7 @@ def main() -> None:
     bs = int(os.environ.get("BS", "64"))
     lr = float(os.environ.get("LR", "1.5e-3"))
     use_kfac = os.environ.get("USE_KFAC", "1").strip().lower() in ("1", "true", "yes")
+    use_spinor_se3 = os.environ.get("USE_SPINOR_SE3", "0").strip().lower() in ("1", "true", "yes")
     d_model = int(os.environ.get("D_MODEL", "256"))
     mem_heads = int(os.environ.get("MEM_HEADS", "8"))
     hist_stride = int(os.environ.get("HIST_STRIDE", "4"))
@@ -505,7 +534,12 @@ def main() -> None:
 
     # 2. Train SaryuFastSpatialPolicy with Lazy K-FAC + Residual Flow
     pol = SaryuFastSpatialPolicy(
-        vis_dim=vis_dim, hist_vis_dim=hist_vis_dim, d_model=d_model, mem_heads=mem_heads, n_patches=n_patches
+        vis_dim=vis_dim,
+        hist_vis_dim=hist_vis_dim,
+        d_model=d_model,
+        mem_heads=mem_heads,
+        n_patches=n_patches,
+        use_spinor_se3=use_spinor_se3,
     ).to(device)
     ema = ModelEMA(pol, decay=0.998)
     n_train = sum(p.numel() for p in pol.parameters() if p.requires_grad)
@@ -513,7 +547,7 @@ def main() -> None:
         opt = LazyKFAC(pol, lr=lr, cov_every=10, inv_every=50, damping=1e-2, wd=1e-4)
     else:
         opt = torch.optim.AdamW(pol.parameters(), lr=lr, weight_decay=1e-4)
-    print(f"[Saryu-Fast] Model: {n_train/1e6:.2f}M trainable | opt={'LazyKFAC' if use_kfac else 'AdamW'} | steps={steps}", flush=True)
+    print(f"[Saryu-Fast] Model: {n_train/1e6:.2f}M trainable | spinor_se3={use_spinor_se3} | opt={'LazyKFAC' if use_kfac else 'AdamW'} | steps={steps}", flush=True)
 
     rng = np.random.RandomState(seed + 13)
     t_train = time.time()
@@ -585,7 +619,7 @@ def main() -> None:
 
         opt.zero_grad(set_to_none=True)
         z_h = pol.encode_hist(pool_h, st_h)
-        s_seq = pol.memory(z_h, ap_h, keep=keep_t)
+        s_seq = pol.run_memory(z_h, ap_h, keep=keep_t)
         s_t = s_seq[torch.arange(bs, device=device), last_t]
         cond = pol.build_cond(sp_curr, st_curr, txt_t, s_t)
         loss, loss_base = pol.head.loss(cond, act_chunk)
