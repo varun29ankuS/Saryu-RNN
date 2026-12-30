@@ -183,3 +183,15 @@ def test_direct_gauge_se3_and_kalman_parity():
     (R_k.pow(2).mean() + p_k.pow(2).mean()).backward()
     assert mk.w_cal.weight.grad.abs().sum().item() > 0
     assert mk.r_net[0].weight.grad.abs().sum().item() > 0
+
+
+def test_lie_exp_rotor_half_angle_matches_rodrigues():
+    """Verify exact half-angle convention: lie_exp_rotor(0.5 * w) == axis_angle_to_rotmat(w) to <1e-6."""
+    from evidence.saryu_spinor_verify import axis_angle_to_rotmat
+    from robotics.saryu_jepa.spinor_se3 import lie_exp_rotor
+
+    torch.manual_seed(8)
+    w = torch.randn(32, 3) * 0.8
+    R_rodrigues = axis_angle_to_rotmat(w)
+    R_quat = quat_to_even_rot9(lie_exp_rotor(0.5 * w)).view(-1, 3, 3)
+    assert (R_rodrigues - R_quat).abs().max().item() < 1e-6

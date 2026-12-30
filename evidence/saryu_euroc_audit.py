@@ -172,8 +172,11 @@ def make_fixes(Rs: torch.Tensor, ps: torch.Tensor, stride: int = 16, outlier_pro
 
 # ======================== 2. Strong Classical Baseline: Cov-Scaled Chi-Square Mahalanobis SE(3) EKF ========================
 class ClassicalSE3CovScaledEKF:
-    """Classical SE(3) EKF fitted strictly on the 7 training flights with proper covariance-scaled
-    chi-square Mahalanobis gating (`innov / sqrt(P + R) < chi2_thresh`) — prevents hard-threshold lockout!
+    """Classical SE(3) EKF fitted strictly on the 7 training flights with:
+      - Fault A fixed: `0.5 * w` half-angle passed to `lie_exp_rotor` (matches Rodrigues exact!).
+      - Fault B fixed: errors-in-variables debiased least squares `X^T X - N` using known sensor
+        noise variance `sigma^2 = 0.015^2` (as taken from an IMU datasheet).
+      - Scalar-variance normalized-residual gate: `rot_ang/sqrt(P_r+R_r) < 3.5` and `pos_dist/sqrt(P_p+R_p) < 3.5`.
     """
 
     def __init__(self, train_seqs, sensor: RealDroneSensor, seed: int = 0):
@@ -183,14 +186,18 @@ class ClassicalSE3CovScaledEKF:
             obs = sensor.observe(sq["w"], sq["v"], sq["bw"])
             xs.append(torch.cat([obs, torch.ones(obs.shape[0], 1)], dim=-1))
             ys.append(torch.cat([sq["w"], sq["v"]], dim=-1))
-        X = torch.cat(xs, dim=0)
-        Y = torch.cat(ys, dim=0)
-        self.W = torch.linalg.solve(X.T @ X + 1e-4 * torch.eye(7), X.T @ Y)
+        X = torch.cat(xs, dim=0).double()
+        Y = torch.cat(ys, dim=0).double()
+        N_mat = torch.eye(7, dtype=torch.float64) * X.shape[0]
+        N_mat[:3, :3] *= sensor.noise_w ** 2
+        N_mat[3:6, 3:6] *= sensor.noise_v ** 2
+        N_mat[6, 6] = 0.0  # constant bias column has zero noise
+        self.W = torch.linalg.solve(X.T @ X - N_mat, X.T @ Y).float()
 
     def run(self, obs: torch.Tensor, anc_raw: torch.Tensor | None = None, mask: torch.Tensor | None = None):
         B, T, _ = obs.shape
         wv_hat = torch.cat([obs, torch.ones(B, T, 1)], dim=-1) @ self.W
-        rr = lie_exp_rotor(wv_hat[..., :3])
+        rr = lie_exp_rotor(0.5 * wv_hat[..., :3])  # exact half-angle convention!
         rd = 0.5 * quat_mul(rr, torch.cat([torch.zeros(B, T, 1), wv_hat[..., 3:]], dim=-1))
 
         qr = torch.zeros(B, 4); qr[:, 0] = 1.0

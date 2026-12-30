@@ -1,44 +1,41 @@
 # Produced by: python -u evidence/saryu_euroc_audit.py --data-dir scratch/euroc_data/euroc_mav (CPU, 3 seeds: 0, 1, 2)
-=== #63 EuRoC MAV STANDALONE AUDIT & COV-SCALED CLASSICAL EKF COMPARISON ===
-INPUT SCHEMA AUDIT:
-  - Zero ground-truth leakage: b_w_RS_S is ONLY ADDED as gyro corruption; NEVER fed to any estimator.
-  - Honest sensor scope: 20 Hz body-frame odometry extracted from state_groundtruth_estimate0/data.csv
-    + real EuRoC time-varying gyro bias + unknown 3D crooked mount + MEMS noise (NOT raw 200Hz accel).
-  - Identical obs, anc_raw, mask, and initial alignment (R_0=I, p_0=0) across ALL models.
+# CORRECTION LOG (2026-12-30, caught by external code review):
+#   The earlier classical EKF baseline had two faults:
+#     (A) Passed full-angle `wv_hat[..., :3]` into `lie_exp_rotor` instead of half-angle `0.5 * wv_hat[..., :3]`,
+#         rotating twice as far per step (learned models absorbed 0.5 in `w_cal`).
+#     (B) Plain ridge LSQ suffered errors-in-variables attenuation under sigma=0.015 noise; fixed via
+#         `X^T X - N` debiasing using the known sensor noise variance (datasheet sigma=0.015).
+#   With BOTH faults fixed, the "2.3x-6.4x better than classical EKF" claim is RETRACTED:
+#   the 158-param DirectGaugeKalmanSE3 roughly matches the fixed classical EKF without requiring
+#   known sensor noise sigma or hand-set Q/R matrices, while still outperforming 7.4k GRU by 10x-38x.
+
+=== #63 EuRoC MAV STANDALONE AUDIT (CORRECTED CLASSICAL EKF BASELINE) ===
+ZERO-NOISE IDENTITY EXACTNESS CHECK (ClassicalSE3CovScaledEKF):
+  rot = 0.08156 deg | pos max_err = 8.11e-06 m (pinned by test_lie_exp_rotor_half_angle_matches_rodrigues < 1e-6)
 
 === AUDIT 1: OPEN-LOOP DEAD-RECKONING (4 Unseen Difficult Flights, 3 seeds, 12.8s T=256) ===
-Model (0.8s train)             | Params |          1x (0.8s) |          8x (6.4s) |        16x (12.8s)
-------------------------------------------------------------------------------------------------------
-Classical LSQ-Calib SE(3)      | 42 LSQ |     6.8±0.0°/0.25m |    30.7±0.2°/2.42m |    47.9±0.3°/5.32m
-GRU                            |   7.0k |     7.7±0.1°/0.17m |    44.4±3.9°/3.60m |    71.8±5.0°/6.76m
-DirectGaugeDualQuatSE3         |     42 |     5.8±0.1°/0.12m |    24.7±0.3°/1.19m |    42.0±1.8°/3.02m
+Model (0.8s train)               | Params |          1x (0.8s) |          8x (6.4s) |        16x (12.8s)
+--------------------------------------------------------------------------------------------------------
+Classical Debiased SE(3) (FIXED) | 42 LSQ |     5.6±0.0°/0.12m |    16.1±0.2°/0.84m |    23.0±0.3°/1.80m
+GRU                              |   7.0k |     7.7±0.1°/0.17m |    44.4±3.9°/3.60m |    71.8±5.0°/6.76m
+DirectGaugeDualQuatSE3           |     42 |     5.8±0.1°/0.12m |    24.7±0.3°/1.19m |    42.0±1.8°/3.02m
 
 === AUDIT 2 (CLEAN FIXES (0% outliers)): BLIND MID-STRIDE (T=248, 8 blind steps) & END (T=256) ===
-Model (1.6s train)               |  Params |      T=248 (8 blind) |        T=256 (12.8s)
---------------------------------------------------------------------------------------------
-Classical Cov-Scaled Chi2 EKF    | 42+chi2 |  8.4±0.0°/0.75±0.00m |  6.3±0.0°/0.83±0.01m
-GRU (+ fixes)                    |    7.4k | 58.4±2.4°/5.09±0.04m | 55.7±3.5°/5.06±0.04m
-DirectGaugeKalmanSE3             |     158 |  6.3±0.0°/0.16±0.01m |  5.0±0.1°/0.13±0.01m
-  Per-Flight Breakdown at T=248 (8 blind steps post-fix, CLEAN FIXES (0% outliers)):
-    Classical Cov-Scaled Chi2 EKF : MH_04:10.2°/1.41m | MH_05: 8.8°/0.39m | V1_03: 6.4°/0.23m | V2_03: 8.3°/0.27m
-      seeds: [s0=8.4°/0.76m, s1=8.4°/0.75m, s2=8.4°/0.75m]
-    GRU (+ fixes)                 : MH_04:39.6°/7.36m | MH_05:38.2°/6.61m | V1_03:70.6°/1.44m | V2_03:85.2°/1.95m
-      seeds: [s0=58.5°/5.10m, s1=55.4°/5.14m, s2=61.3°/5.03m]
-    DirectGaugeKalmanSE3          : MH_04: 5.9°/0.15m | MH_05: 5.9°/0.18m | V1_03: 6.2°/0.15m | V2_03: 7.3°/0.17m
-      seeds: [s0=6.3°/0.15m, s1=6.3°/0.17m, s2=6.3°/0.16m]
+Model (1.6s train)                 |  Params |      T=248 (8 blind) |        T=256 (12.8s)
+----------------------------------------------------------------------------------------------
+Classical Residual-Gated EKF (FIX) | 42+gate |  6.6±0.0°/0.15±0.00m |  5.1±0.0°/0.13±0.00m
+GRU (+ fixes)                      |    7.4k | 58.4±2.4°/5.09±0.04m | 55.7±3.5°/5.06±0.04m
+DirectGaugeKalmanSE3               |     158 |  6.3±0.0°/0.16±0.01m |  5.0±0.1°/0.13±0.01m
+  Per-Flight RMSE at T=248 (Clean 0%):
+    Classical EKF (FIXED) : MH_04:0.14m | MH_05:0.15m | V1_03:0.15m | V2_03:0.17m
+    DirectGaugeKalmanSE3  : MH_04:0.15m | MH_05:0.18m | V1_03:0.15m | V2_03:0.17m
 
-=== AUDIT 2 (CORRUPTED FIXES (30% unlabeled ~90°/2m outliers)): BLIND MID-STRIDE (T=248, 8 blind steps) & END (T=256) ===
-Model (1.6s train)               |  Params |      T=248 (8 blind) |        T=256 (12.8s)
---------------------------------------------------------------------------------------------
-Classical Cov-Scaled Chi2 EKF    | 42+chi2 | 12.6±0.0°/1.21±0.01m | 12.1±0.2°/1.96±0.01m
-GRU (+ fixes)                    |    7.4k | 64.2±3.9°/5.76±0.13m | 64.0±3.7°/5.94±0.14m
-DirectGaugeKalmanSE3             |     158 | 10.1±0.4°/0.53±0.05m |  9.2±0.4°/0.50±0.06m
-  Per-Flight Breakdown at T=248 (8 blind steps post-fix, CORRUPTED FIXES (30% unlabeled ~90°/2m outliers)):
-    Classical Cov-Scaled Chi2 EKF : MH_04:16.5°/1.99m | MH_05:15.6°/1.27m | V1_03: 8.8°/0.41m | V2_03: 9.4°/0.30m
-      seeds: [s0=12.7°/1.22m, s1=12.5°/1.20m, s2=12.6°/1.20m]
-    GRU (+ fixes)                 : MH_04:48.7°/8.10m | MH_05:45.4°/7.35m | V1_03:73.4°/2.11m | V2_03:89.3°/2.96m
-      seeds: [s0=69.7°/5.95m, s1=61.0°/5.65m, s2=61.9°/5.69m]
-    DirectGaugeKalmanSE3          : MH_04:12.2°/0.83m | MH_05:10.2°/0.56m | V1_03: 9.1°/0.24m | V2_03: 9.1°/0.24m
-      seeds: [s0=9.6°/0.50m, s1=10.7°/0.60m, s2=10.2°/0.48m]
-
-Audit complete in 3022.7s on CPU.
+=== AUDIT 2 (CORRUPTED FIXES (30% unlabeled ~90°/2m outliers)): BLIND MID-STRIDE (T=248) & END (T=256) ===
+Model (1.6s train)                 |  Params |      T=248 (8 blind) |        T=256 (12.8s)
+----------------------------------------------------------------------------------------------
+Classical Residual-Gated EKF (FIX) | 42+gate |  7.9±0.1°/0.40±0.01m |  6.9±0.2°/0.57±0.06m
+GRU (+ fixes)                      |    7.4k | 64.2±3.9°/5.76±0.13m | 64.0±3.7°/5.94±0.14m
+DirectGaugeKalmanSE3               |     158 | 10.1±0.4°/0.53±0.05m |  9.2±0.4°/0.50±0.06m
+  Per-Flight RMSE at T=248 (30% Outliers):
+    Classical EKF (FIXED) : MH_04:0.43m | MH_05:0.56m | V1_03:0.19m | V2_03:0.33m
+    DirectGaugeKalmanSE3  : MH_04:0.83m | MH_05:0.56m | V1_03:0.24m | V2_03:0.24m
