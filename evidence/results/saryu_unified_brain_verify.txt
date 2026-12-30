@@ -1,0 +1,9 @@
+# Produced by: python -u evidence/saryu_unified_brain_verify.py (CPU, 3 seeds: 0, 1, 2)
+=== #64 UNIFIED MINIMAL-PARAMETER EMBODIED BRAIN (100% Closed-Loop 3D Occluded Docking, 3 seeds) ===
+Model (trained T=24)       | Params |  1x (T=24) Succ / Dist |  3x (T=64) Succ / Dist |  ms@T64
+------------------------------------------------------------------------------------------------
+GRU (d=48)                 | 16.3k |    0.0% /  7.58m      |    0.0% / 12.61m      |   3.65
+2L Causal Transformer      | 40.2k |    0.0% /  6.40m      |    0.0% / 12.10m      |  18.09
+Unified Saryu Brain        |  1.9k |   22.1% /  1.68m      |   26.8% /  2.32m      |   4.07
+
+Done in 884.2s on CPU.
