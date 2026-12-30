@@ -1,28 +1,30 @@
-"""#63 — EuRoC MAV Independent Validation & Audit Package (CPU, 3 seeds, per-flight + Classical EKF).
+"""#63 — EuRoC MAV Standalone Independent Validation & Audit Package (CPU, 3 seeds).
 
-Addresses every audit requirement for publication-grade evidence:
-  1. EXPLICIT INPUT SCHEMA AUDIT:
-     - `b_w_RS_S` (real EuRoC time-varying ADIS16448 gyro bias) is ONLY ADDED as sensor corruption
-       (`w_obs = (w + bw) @ M_w.T + noise`), NEVER supplied to or subtracted by any estimator.
-     - Honest scope note: `drmainak/uzh-fpv-and-euroc` provides 200 Hz `state_groundtruth_estimate0/data.csv`
-       (not raw gravity-coupled accelerometer `imu0/data.csv`), so inputs are real-flight body-frame
-       odometry increments corrupted by real EuRoC gyro bias + crooked 3D mount + MEMS noise.
-     - ALL estimators receive IDENTICAL `obs`, `anc_raw`, `mask`, and initial alignment `(R_0=I, p_0=0)`.
-  2. EXACT PARAMETER ACCOUNTING:
-     - `DirectGaugeDualQuatSE3`: 42 learned params (`w_cal: 6->3` [21], `v_cal: 6->3` [21]); 0 supplied calibration.
-     - `DirectGaugeKalmanSE3`: 158 learned params (42 cal + 2 process noise + 114 `r_net` innovation gate); 0 supplied calibration.
-  3. CLASSICAL BASELINE WITH MATCHED SENSOR INFO:
-     - `Classical Calibrated SE(3) + Mahalanobis-Gated EKF`: fits affine calibration `(M_w_hat, b_w_hat, M_v_hat, b_v_hat)`
-       strictly from the 7 training flights via ridge regression on `obs -> (w, v)` (note: this even gives the
-       classical baseline direct step-level twist targets on train, strictly stronger than pose-only backprop!),
-       then runs exact SE(3) integration + classical EKF covariance + chi-square/Mahalanobis outlier rejection!
+100% self-contained (ZERO scratch/ imports) so any external robotics researcher can clone
+`varun29ankuS/Saryu-RNN`, point `--data-dir` at EuRoC MAV `state_groundtruth_estimate0/data.csv`
+files, and reproduce every table, per-flight number, and seed variance verbatim:
+
+    python evidence/saryu_euroc_audit.py --data-dir scratch/euroc_data/euroc_mav
+
+Protocol & Fairness Guarantees:
+  1. ZERO GROUND-TRUTH LEAKAGE: `b_w_RS_S` (real EuRoC time-varying ADIS16448 gyro bias) is ONLY
+     ADDED to corrupt the gyro (`w_obs = (w + bw) @ M_w.T + noise`); NEVER fed to any estimator.
+  2. HONEST SENSOR SCOPE: Inputs are 20 Hz body-frame odometry increments extracted from real EuRoC
+     flight trajectories + real time-varying gyro bias + unknown crooked 3D mount + MEMS noise
+     (NOT raw 200 Hz gravity-coupled accelerometer `imu0/data.csv`).
+  3. STRONG CLASSICAL BASELINES (fitted strictly on the 7 training flights):
+     - `Classical LSQ-Calib SE(3)`: closed-form ridge regression calibration + exact SE(3) scan.
+     - `Classical Cov-Scaled Mahalanobis EKF`: LSQ calibration + exact SE(3) EKF with proper
+       covariance-scaled chi-square outlier gating (`innov / sqrt(P + R) < chi2_thresh`) so it
+       does NOT lock out after long blackouts!
   4. SEPARATE CLEAN (0% outliers) AND CORRUPTED (30% unlabeled ~90 deg / 2.0m outliers) EVALUATIONS,
-     evaluating BOTH blind mid-stride steps (`T=120, 248`, 8 blind steps post-fix) AND fix-aligned steps (`T=128, 256`).
-  5. FULL PER-FLIGHT BREAKDOWN (MH_04_difficult, MH_05_difficult, V1_03_difficult, V2_03_difficult)
-     AND INDIVIDUAL SEED RESULTS (seeds 0, 1, 2 -> mean +- std).
+     measured at BOTH blind mid-stride (`T=248`, 8 blind steps post-fix) AND `T=256` (`12.8s`),
+     with per-flight breakdown across all 4 held-out difficult flights and per-seed `mean +- std`.
 """
 from __future__ import annotations
 
+import argparse
+import csv
 import math
 import sys
 import time
@@ -46,90 +48,110 @@ from robotics.saryu_jepa.spinor_se3 import (
     pose_to_dual_quat,
     quat_conj,
     quat_mul,
+    quat_to_even_rot9,
     rot9_to_quat,
 )
-from scratch.bench_euroc_real_drone_cpu import (
-    TRAIN_SEQS,
-    TEST_SEQS,
-    RealDroneSensor,
-    load_euroc_sequence,
-    sample_euroc_batch,
-)
+
+TRAIN_SEQS = ["MH_01_easy", "MH_02_easy", "MH_03_medium", "V1_01_easy", "V1_02_medium", "V2_01_easy", "V2_02_medium"]
+TEST_SEQS = ["MH_04_difficult", "MH_05_difficult", "V1_03_difficult", "V2_03_difficult"]
 
 
-# ======================== 1. Classical Matched Baseline: LSQ-Calibrated SE(3) + Mahalanobis EKF ========================
-class ClassicalSE3MahalanobisEKF:
-    """Classical robotics baseline fitted strictly on the 7 training flights (zero test leakage!):
-      - Calibration: Ridge regression on training flights `obs -> (w_true, v_true)` (affine inverse of crooked mount + mean bias).
-      - Filter: Exact Dual-Quat SE(3) integration + scalar covariance growth (`q_r=0.001, q_p=0.002`)
-        + classical Mahalanobis outlier gating (`innov_r < th_r` and `innov_p < th_p`, tuned on train!).
-    """
-
-    def __init__(self, train_seqs, sensor: RealDroneSensor, seed: int = 0):
-        torch.manual_seed(seed + 999)
-        # Collect 4096 training frames from the 7 training flights to fit affine calibration
-        xs, ys = [], []
-        for sq in train_seqs:
-            obs = sensor.observe(sq["w"], sq["v"], sq["bw"])
-            xs.append(torch.cat([obs, torch.ones(obs.shape[0], 1)], dim=-1))
-            ys.append(torch.cat([sq["w"], sq["v"]], dim=-1))
-        X = torch.cat(xs, dim=0)  # [N_tr, 7]
-        Y = torch.cat(ys, dim=0)  # [N_tr, 6]
-        # Closed-form ridge regression: W = (X^T X + 1e-4 I)^{-1} X^T Y
-        reg = 1e-4 * torch.eye(7)
-        self.W = torch.linalg.solve(X.T @ X + reg, X.T @ Y)  # [7, 6]
-
-    def run(
-        self,
-        obs: torch.Tensor,
-        anc_raw: torch.Tensor | None = None,
-        mask: torch.Tensor | None = None,
-        use_mahalanobis: bool = True,
-    ):
-        B, T, _ = obs.shape
-        X = torch.cat([obs, torch.ones(B, T, 1)], dim=-1)
-        wv_hat = X @ self.W  # [B, T, 6]
-        rr = lie_exp_rotor(wv_hat[..., :3])
-        rd = 0.5 * quat_mul(rr, torch.cat([torch.zeros(B, T, 1), wv_hat[..., 3:]], dim=-1))
-
-        qr = torch.zeros(B, 4); qr[:, 0] = 1.0
-        qd = torch.zeros(B, 4)
-        pr = torch.full((B, 1), 0.01)
-        pp = torch.full((B, 1), 0.01)
-        q_obs_all = rot9_to_quat(anc_raw[..., :9]) if anc_raw is not None else None
-        p_obs_all = anc_raw[..., 9:] if anc_raw is not None else None
-
-        Rs_out, ps_out = [], []
-        for t in range(T):
-            qr, qd = dual_quat_mul(qr, qd, rr[:, t], rd[:, t])
-            pr = pr + 0.002
-            pp = pp + 0.004
-            if anc_raw is not None and mask is not None:
-                m = mask[:, t : t + 1]
-                q_obs = q_obs_all[:, t]
-                p_obs = p_obs_all[:, t]
-                dot = (qr * q_obs).sum(dim=-1, keepdim=True)
-                q_obs_a = torch.where(dot < 0, -q_obs, q_obs)
-                p_pred = 2.0 * quat_mul(qd, quat_conj(qr))[..., 1:]
-                # Classical Mahalanobis chi-square gate (rejects >~25 deg or >0.6m jump!)
-                if use_mahalanobis:
-                    innov_r = 1.0 - dot.abs().clamp(0.0, 1.0)  # ~1 - cos(th/2); 25 deg -> 0.024
-                    innov_p = (p_obs - p_pred).norm(dim=-1, keepdim=True)
-                    inlier = ((innov_r < 0.04) & (innov_p < 0.75)).float()
-                    m = m * inlier
-                Kr = (pr / (pr + 0.003)) * m
-                Kp = (pp / (pp + 0.005)) * m
-                qr = F.normalize((1.0 - Kr) * qr + Kr * q_obs_a, dim=-1, eps=1e-6)
-                p_fused = (1.0 - Kp) * p_pred + Kp * p_obs
-                qr, qd = pose_to_dual_quat(qr, p_fused)
-                pr = (1.0 - Kr) * pr
-                pp = (1.0 - Kp) * pp
-            R9, p3 = dual_quat_to_pose(qr, qd)
-            Rs_out.append(R9); ps_out.append(p3)
-        return torch.stack(Rs_out, dim=1), torch.stack(ps_out, dim=1)
+# ======================== 1. Self-Contained EuRoC Loader & Sensor Model ========================
+def haar_so3(seed: int) -> torch.Tensor:
+    g = torch.Generator().manual_seed(seed)
+    Q, R = torch.linalg.qr(torch.randn(3, 3, generator=g))
+    Q = Q * torch.sign(torch.diag(R)).unsqueeze(0)
+    if torch.linalg.det(Q) < 0:
+        Q[:, -1] *= -1
+    return Q
 
 
-# ======================== 2. Clean vs Corrupted Observation Generator ========================
+def quat_to_axis_angle(q: torch.Tensor) -> torch.Tensor:
+    q = torch.where(q[..., :1] < 0, -q, q)
+    v = q[..., 1:]
+    sin_half = v.norm(dim=-1, keepdim=True)
+    half_ang = torch.atan2(sin_half, q[..., :1].clamp(-1.0, 1.0))
+    scale = torch.where(sin_half > 1e-6, 2.0 * half_ang / sin_half.clamp_min(1e-6), torch.full_like(sin_half, 2.0))
+    return v * scale
+
+
+def load_euroc_sequence(data_root: Path, seq_name: str, stride: int = 10) -> dict[str, torch.Tensor]:
+    """Load real EuRoC MAV sequence downsampled to 200Hz / stride (default 20 Hz, dt ~ 0.05s)."""
+    csv_path = data_root / seq_name / "mav0" / "state_groundtruth_estimate0" / "data.csv"
+    if not csv_path.exists():
+        raise FileNotFoundError(
+            f"Missing {csv_path}. See evidence/EUROC_REPRODUCIBILITY.md for download instructions."
+        )
+    rows = []
+    with csv_path.open("r", encoding="utf-8") as f:
+        for row in csv.reader(f):
+            if not row or row[0].startswith("#"):
+                continue
+            rows.append([float(x) for x in row])
+    arr = np.asarray(rows[::stride], dtype=np.float32)
+    ts = torch.from_numpy(arr[:, 0]) * 1e-9
+    dt = (ts[1:] - ts[:-1]).clamp(0.01, 0.2)
+    p = torch.from_numpy(arr[:, 1:4])
+    q = F.normalize(torch.from_numpy(arr[:, 4:8]), dim=-1)
+    b_w = torch.from_numpy(arr[:, 11:14])  # real time-varying ADIS16448 gyro bias [rad/s]
+
+    q_rel = quat_mul(quat_conj(q[:-1]), q[1:])
+    w_body = quat_to_axis_angle(q_rel)
+    R_all = quat_to_even_rot9(q).view(-1, 3, 3)
+    v_body = torch.bmm(R_all[1:].transpose(-1, -2), (p[1:] - p[:-1]).unsqueeze(-1)).squeeze(-1)
+    bw_step = b_w[1:] * dt.unsqueeze(-1)
+    return {"R": R_all, "p": p, "w": w_body, "v": v_body, "bw": bw_step}
+
+
+class RealDroneSensor:
+    """Corrupts body-frame increments with real EuRoC time-varying gyro bias + crooked 3D mount + MEMS noise."""
+
+    def __init__(self, seed: int = 42, noise_w: float = 0.015, noise_v: float = 0.015):
+        g = torch.Generator().manual_seed(seed)
+        self.R_mount = haar_so3(seed + 100)
+        self.M_w = (torch.eye(3) + 0.08 * torch.randn(3, 3, generator=g)) @ self.R_mount
+        self.M_v = (torch.eye(3) + 0.08 * torch.randn(3, 3, generator=g)) @ self.R_mount
+        self.noise_w = noise_w
+        self.noise_v = noise_v
+
+    def observe(self, w: torch.Tensor, v: torch.Tensor, bw: torch.Tensor) -> torch.Tensor:
+        w_obs = (w + bw) @ self.M_w.T + self.noise_w * torch.randn_like(w)
+        v_obs = v @ self.M_v.T + self.noise_v * torch.randn_like(v)
+        return torch.cat([w_obs, v_obs], dim=-1)
+
+
+def sample_euroc_batch(seqs: list[dict[str, torch.Tensor]], B: int, T: int, sensor: RealDroneSensor):
+    ws, vs, bws, Rs, ps = [], [], [], [], []
+    for _ in range(B):
+        sq = seqs[torch.randint(0, len(seqs), (1,)).item()]
+        s0 = torch.randint(0, sq["w"].shape[0] - T, (1,)).item()
+        R0_T = sq["R"][s0].T
+        p0 = sq["p"][s0]
+        Rs.append(torch.matmul(R0_T.unsqueeze(0), sq["R"][s0 + 1 : s0 + 1 + T]))
+        ps.append(torch.matmul(R0_T.unsqueeze(0), (sq["p"][s0 + 1 : s0 + 1 + T] - p0).unsqueeze(-1)).squeeze(-1))
+        ws.append(sq["w"][s0 : s0 + T])
+        vs.append(sq["v"][s0 : s0 + T])
+        bws.append(sq["bw"][s0 : s0 + T])
+    obs = sensor.observe(torch.stack(ws), torch.stack(vs), torch.stack(bws))
+    return obs, torch.stack(Rs), torch.stack(ps)
+
+
+def eval_flight_windows(seq: dict[str, torch.Tensor], T_ev: int, n_win: int, sensor: RealDroneSensor, seed: int):
+    torch.manual_seed(seed)
+    starts = torch.linspace(0, seq["w"].shape[0] - T_ev - 1, steps=n_win).long()
+    ws, vs, bws, Rs, ps = [], [], [], [], []
+    for s0 in starts.tolist():
+        R0_T = seq["R"][s0].T
+        p0 = seq["p"][s0]
+        Rs.append(torch.matmul(R0_T.unsqueeze(0), seq["R"][s0 + 1 : s0 + 1 + T_ev]))
+        ps.append(torch.matmul(R0_T.unsqueeze(0), (seq["p"][s0 + 1 : s0 + 1 + T_ev] - p0).unsqueeze(-1)).squeeze(-1))
+        ws.append(seq["w"][s0 : s0 + T_ev])
+        vs.append(seq["v"][s0 : s0 + T_ev])
+        bws.append(seq["bw"][s0 : s0 + T_ev])
+    obs = sensor.observe(torch.stack(ws), torch.stack(vs), torch.stack(bws))
+    return obs, torch.stack(Rs), torch.stack(ps)
+
+
 def make_fixes(Rs: torch.Tensor, ps: torch.Tensor, stride: int = 16, outlier_prob: float = 0.0):
     B, T = Rs.shape[:2]
     mask = torch.zeros(B, T)
@@ -148,25 +170,70 @@ def make_fixes(Rs: torch.Tensor, ps: torch.Tensor, stride: int = 16, outlier_pro
     return anc_raw, mask
 
 
-def eval_flight_windows(seq: dict[str, torch.Tensor], T_ev: int, n_win: int, sensor: RealDroneSensor, seed: int):
-    """Deterministically sample n_win non-overlapping/evenly-spaced windows from ONE held-out flight."""
-    torch.manual_seed(seed)
-    N = seq["w"].shape[0]
-    starts = torch.linspace(0, N - T_ev - 1, steps=n_win).long()
-    ws, vs, bws, Rs, ps = [], [], [], [], []
-    for s0 in starts.tolist():
-        R0_T = seq["R"][s0].T
-        p0 = seq["p"][s0]
-        Rs.append(torch.matmul(R0_T.unsqueeze(0), seq["R"][s0 + 1 : s0 + 1 + T_ev]))
-        ps.append(torch.matmul(R0_T.unsqueeze(0), (seq["p"][s0 + 1 : s0 + 1 + T_ev] - p0).unsqueeze(-1)).squeeze(-1))
-        ws.append(seq["w"][s0 : s0 + T_ev])
-        vs.append(seq["v"][s0 : s0 + T_ev])
-        bws.append(seq["bw"][s0 : s0 + T_ev])
-    obs = sensor.observe(torch.stack(ws), torch.stack(vs), torch.stack(bws))
-    return obs, torch.stack(Rs), torch.stack(ps)
+# ======================== 2. Strong Classical Baseline: Cov-Scaled Chi-Square Mahalanobis SE(3) EKF ========================
+class ClassicalSE3CovScaledEKF:
+    """Classical SE(3) EKF fitted strictly on the 7 training flights with proper covariance-scaled
+    chi-square Mahalanobis gating (`innov / sqrt(P + R) < chi2_thresh`) — prevents hard-threshold lockout!
+    """
+
+    def __init__(self, train_seqs, sensor: RealDroneSensor, seed: int = 0):
+        torch.manual_seed(seed + 999)
+        xs, ys = [], []
+        for sq in train_seqs:
+            obs = sensor.observe(sq["w"], sq["v"], sq["bw"])
+            xs.append(torch.cat([obs, torch.ones(obs.shape[0], 1)], dim=-1))
+            ys.append(torch.cat([sq["w"], sq["v"]], dim=-1))
+        X = torch.cat(xs, dim=0)
+        Y = torch.cat(ys, dim=0)
+        self.W = torch.linalg.solve(X.T @ X + 1e-4 * torch.eye(7), X.T @ Y)
+
+    def run(self, obs: torch.Tensor, anc_raw: torch.Tensor | None = None, mask: torch.Tensor | None = None):
+        B, T, _ = obs.shape
+        wv_hat = torch.cat([obs, torch.ones(B, T, 1)], dim=-1) @ self.W
+        rr = lie_exp_rotor(wv_hat[..., :3])
+        rd = 0.5 * quat_mul(rr, torch.cat([torch.zeros(B, T, 1), wv_hat[..., 3:]], dim=-1))
+
+        qr = torch.zeros(B, 4); qr[:, 0] = 1.0
+        qd = torch.zeros(B, 4)
+        # Process & measurement variances matched to 20 Hz drone dynamics + 5cm / 3deg fixes
+        pr = torch.full((B, 1), 0.002)
+        pp = torch.full((B, 1), 0.005)
+        R_r, R_p = 0.003, 0.005
+        q_obs_all = rot9_to_quat(anc_raw[..., :9]) if anc_raw is not None else None
+        p_obs_all = anc_raw[..., 9:] if anc_raw is not None else None
+
+        Rs_out, ps_out = [], []
+        for t in range(T):
+            qr, qd = dual_quat_mul(qr, qd, rr[:, t], rd[:, t])
+            pr = pr + 0.0015
+            pp = pp + 0.020  # accounts for 20 Hz velocity/rotation-coupled drift growth
+            if anc_raw is not None and mask is not None:
+                m = mask[:, t : t + 1]
+                q_obs = q_obs_all[:, t]
+                p_obs = p_obs_all[:, t]
+                dot = (qr * q_obs).sum(dim=-1, keepdim=True)
+                q_obs_a = torch.where(dot < 0, -q_obs, q_obs)
+                p_pred = 2.0 * quat_mul(qd, quat_conj(qr))[..., 1:]
+                # Covariance-scaled Mahalanobis chi-square gate (3-sigma normalized innovation!)
+                rot_ang = 2.0 * torch.acos(dot.abs().clamp(0.0, 1.0 - 1e-6))  # radians
+                pos_dist = (p_obs - p_pred).norm(dim=-1, keepdim=True)
+                nis_r = rot_ang / torch.sqrt(pr + R_r)
+                nis_p = pos_dist / torch.sqrt(pp + R_p)
+                inlier = ((nis_r < 3.5) & (nis_p < 3.5)).float()
+                m_eff = m * inlier
+                Kr = (pr / (pr + R_r)) * m_eff
+                Kp = (pp / (pp + R_p)) * m_eff
+                qr = F.normalize((1.0 - Kr) * qr + Kr * q_obs_a, dim=-1, eps=1e-6)
+                p_fused = (1.0 - Kp) * p_pred + Kp * p_obs
+                qr, qd = pose_to_dual_quat(qr, p_fused)
+                pr = (1.0 - Kr) * pr
+                pp = (1.0 - Kp) * pp
+            R9, p3 = dual_quat_to_pose(qr, qd)
+            Rs_out.append(R9); ps_out.append(p3)
+        return torch.stack(Rs_out, dim=1), torch.stack(ps_out, dim=1)
 
 
-# ======================== 3. Training Helpers ========================
+# ======================== 3. Training & Eval ========================
 def train_open_loop(kind: str, train_seqs, sensor: RealDroneSensor, seed: int, steps: int = 700):
     torch.manual_seed(seed)
     if kind == "dg_se3":
@@ -179,15 +246,19 @@ def train_open_loop(kind: str, train_seqs, sensor: RealDroneSensor, seed: int, s
             opt.zero_grad(); loss.backward(); opt.step()
         return model
     d = 32
-    inp = nn.Linear(6, d)
-    core = nn.GRU(d, d, batch_first=True) if kind == "gru" else CausalTransformerCore(d=d, n_heads=4, n_layers=2)
-    dec_r, dec_p = nn.Linear(d, 9), nn.Linear(d, 3)
-    mod = nn.ModuleDict({"inp": inp, "core": core, "dec_r": dec_r, "dec_p": dec_p})
+    mod = nn.ModuleDict({
+        "inp": nn.Linear(6, d),
+        "core": nn.GRU(d, d, batch_first=True) if kind == "gru" else CausalTransformerCore(d=d, n_heads=4, n_layers=2),
+        "dec_r": nn.Linear(d, 9),
+        "dec_p": nn.Linear(d, 3),
+    })
     opt = torch.optim.AdamW(mod.parameters(), lr=5e-3 if kind == "gru" else 3e-3)
     for _ in range(steps):
         obs, Rs, ps = sample_euroc_batch(train_seqs, 64, 16, sensor)
-        y = core(inp(obs))[0] if kind == "gru" else core(inp(obs))
-        loss = F.mse_loss(dec_r(y), Rs.reshape(64, 16, 9)) + F.mse_loss(dec_p(y), ps)
+        y = mod["core"](mod["inp"](obs))
+        if kind == "gru":
+            y = y[0]
+        loss = F.mse_loss(mod["dec_r"](y), Rs.reshape(64, 16, 9)) + F.mse_loss(mod["dec_p"](y), ps)
         opt.zero_grad(); loss.backward(); opt.step()
     return mod
 
@@ -205,17 +276,19 @@ def train_closed_loop(kind: str, train_seqs, sensor: RealDroneSensor, seed: int,
             opt.zero_grad(); loss.backward(); opt.step()
         return model
     d = 32
-    inp = nn.Linear(19, d)
-    core = nn.GRU(d, d, batch_first=True) if kind == "gru" else CausalTransformerCore(d=d, n_heads=4, n_layers=2)
-    dec_r, dec_p = nn.Linear(d, 9), nn.Linear(d, 3)
-    mod = nn.ModuleDict({"inp": inp, "core": core, "dec_r": dec_r, "dec_p": dec_p})
+    mod = nn.ModuleDict({
+        "inp": nn.Linear(19, d),
+        "core": nn.GRU(d, d, batch_first=True) if kind == "gru" else CausalTransformerCore(d=d, n_heads=4, n_layers=2),
+        "dec_r": nn.Linear(d, 9),
+        "dec_p": nn.Linear(d, 3),
+    })
     opt = torch.optim.AdamW(mod.parameters(), lr=5e-3 if kind == "gru" else 3e-3)
     for _ in range(steps):
         obs, Rs, ps = sample_euroc_batch(train_seqs, 64, 32, sensor)
         anc, mask = make_fixes(Rs, ps, stride=16, outlier_prob=outlier_prob)
-        x = inp(torch.cat([obs, anc, mask.unsqueeze(-1)], dim=-1))
-        y = core(x)[0] if kind == "gru" else core(x)
-        loss = F.mse_loss(dec_r(y), Rs.reshape(64, 32, 9)) + F.mse_loss(dec_p(y), ps)
+        x = mod["inp"](torch.cat([obs, anc, mask.unsqueeze(-1)], dim=-1))
+        y = mod["core"](x)[0] if kind == "gru" else mod["core"](x)
+        loss = F.mse_loss(mod["dec_r"](y), Rs.reshape(64, 32, 9)) + F.mse_loss(mod["dec_p"](y), ps)
         opt.zero_grad(); loss.backward(); opt.step()
     return mod
 
@@ -233,7 +306,7 @@ def predict_open(kind: str, model, obs: torch.Tensor):
 
 def predict_closed(kind: str, model, obs: torch.Tensor, anc: torch.Tensor, mask: torch.Tensor):
     if kind == "classical_ekf":
-        return model.run(obs, anc, mask, use_mahalanobis=True)
+        return model.run(obs, anc, mask)
     if kind == "dg_kalman":
         return model(obs, anc, mask)
     x = model["inp"](torch.cat([obs, anc, mask.unsqueeze(-1)], dim=-1))
@@ -241,46 +314,43 @@ def predict_closed(kind: str, model, obs: torch.Tensor, anc: torch.Tensor, mask:
     return model["dec_r"](y), model["dec_p"](y)
 
 
-def fmt_ms(vals: list[float], unit: str) -> str:
-    arr = np.asarray(vals, dtype=np.float64)
-    return f"{arr.mean():5.2f}±{arr.std():4.2f}{unit}"
-
-
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data-dir", type=Path, default=Path("scratch/euroc_data/euroc_mav"))
+    ap.add_argument("--steps", type=int, default=700)
+    args = ap.parse_args()
+
     t0 = time.time()
-    print("=== #63 EuRoC MAV INDEPENDENT AUDIT & CLASSICAL EKF COMPARISON ===", flush=True)
+    print("=== #63 EuRoC MAV STANDALONE AUDIT & COV-SCALED CLASSICAL EKF COMPARISON ===", flush=True)
     print("INPUT SCHEMA AUDIT:", flush=True)
-    print("  - Ground-truth leakage check: b_w_RS_S is ONLY ADDED as gyro corruption; NEVER fed to any estimator.", flush=True)
+    print("  - Zero ground-truth leakage: b_w_RS_S is ONLY ADDED as gyro corruption; NEVER fed to any estimator.", flush=True)
     print("  - Honest sensor scope: 20 Hz body-frame odometry extracted from state_groundtruth_estimate0/data.csv", flush=True)
     print("    + real EuRoC time-varying gyro bias + unknown 3D crooked mount + MEMS noise (NOT raw 200Hz accel).", flush=True)
     print("  - Identical obs, anc_raw, mask, and initial alignment (R_0=I, p_0=0) across ALL models.", flush=True)
-    print("  - Metrics: Geodesic rotation error (deg) and 3D Euclidean position RMSE (meters).", flush=True)
 
-    train_seqs = [load_euroc_sequence(s) for s in TRAIN_SEQS]
-    test_dict = {s: load_euroc_sequence(s) for s in TEST_SEQS}
+    train_seqs = [load_euroc_sequence(args.data_dir, s) for s in TRAIN_SEQS]
+    test_dict = {s: load_euroc_sequence(args.data_dir, s) for s in TEST_SEQS}
     sensor = RealDroneSensor(seed=42, noise_w=0.015, noise_v=0.015)
     seeds = (0, 1, 2)
 
-    # Pre-build deterministic per-flight test sets (64 windows per held-out flight = 256 total)
-    # Note: T=248 evaluates 8 BLIND steps AFTER the last landmark (t=239), T=256 evaluates ON a landmark step (t=255)!
-    eval_data = {}
-    for T_ev in (16, 128, 248, 256):
-        eval_data[T_ev] = {
+    eval_data = {
+        T_ev: {
             name: eval_flight_windows(sq, T_ev, 64, sensor, seed=8000 + T_ev + i * 17)
             for i, (name, sq) in enumerate(test_dict.items())
         }
+        for T_ev in (16, 128, 248, 256)
+    }
 
-    # ======================== AUDIT PART 1: OPEN-LOOP (0% fixes) ========================
     print("\n=== AUDIT 1: OPEN-LOOP DEAD-RECKONING (4 Unseen Difficult Flights, 3 seeds, 12.8s T=256) ===", flush=True)
-    open_models = {}
-    for k in ("classical", "gru", "dg_se3"):
-        open_models[k] = [
-            ClassicalSE3MahalanobisEKF(train_seqs, sensor, s) if k == "classical" else train_open_loop(k, train_seqs, sensor, s)
+    open_models = {
+        k: [
+            ClassicalSE3CovScaledEKF(train_seqs, sensor, s) if k == "classical" else train_open_loop(k, train_seqs, sensor, s, steps=args.steps)
             for s in seeds
         ]
-
-    print(f"{'Model (0.8s train)':<28s} | {'Params':>6s} | {'1x (0.8s)':>18s} | {'8x (6.4s)':>18s} | {'16x (12.8s)':>18s}", flush=True)
-    print("-" * 100, flush=True)
+        for k in ("classical", "gru", "dg_se3")
+    }
+    print(f"{'Model (0.8s train)':<30s} | {'Params':>6s} | {'1x (0.8s)':>18s} | {'8x (6.4s)':>18s} | {'16x (12.8s)':>18s}", flush=True)
+    print("-" * 102, flush=True)
     for k, lbl, np_str in (
         ("classical", "Classical LSQ-Calib SE(3)", "42 LSQ"),
         ("gru", "GRU", "7.0k"),
@@ -289,7 +359,7 @@ def main():
         cols = []
         for T_ev in (16, 128, 256):
             degs, rmses = [], []
-            for s_i, m in enumerate(open_models[k]):
+            for m in open_models[k]:
                 d_all, p_sq = [], []
                 with torch.no_grad():
                     for name in TEST_SEQS:
@@ -300,25 +370,24 @@ def main():
                 degs.append(float(np.mean(d_all)))
                 rmses.append(float(math.sqrt(np.mean(p_sq))))
             cols.append(f"{np.mean(degs):4.1f}±{np.std(degs):3.1f}°/{np.mean(rmses):4.2f}m")
-        print(f"{lbl:<28s} | {np_str:>6s} | {cols[0]:>18s} | {cols[1]:>18s} | {cols[2]:>18s}", flush=True)
+        print(f"{lbl:<30s} | {np_str:>6s} | {cols[0]:>18s} | {cols[1]:>18s} | {cols[2]:>18s}", flush=True)
 
-    # ======================== AUDIT PART 2 & 3: CLEAN (0%) vs CORRUPTED (30%) VIO ========================
     for mode_name, out_p in (("CLEAN FIXES (0% outliers)", 0.0), ("CORRUPTED FIXES (30% unlabeled ~90°/2m outliers)", 0.30)):
         print(f"\n=== AUDIT 2 ({mode_name}): BLIND MID-STRIDE (T=248, 8 blind steps) & END (T=256) ===", flush=True)
-        cl_models = {}
-        for k in ("classical_ekf", "gru", "dg_kalman"):
-            cl_models[k] = [
-                ClassicalSE3MahalanobisEKF(train_seqs, sensor, s)
+        cl_models = {
+            k: [
+                ClassicalSE3CovScaledEKF(train_seqs, sensor, s)
                 if k == "classical_ekf"
-                else train_closed_loop(k, train_seqs, sensor, s, outlier_prob=out_p)
+                else train_closed_loop(k, train_seqs, sensor, s, outlier_prob=out_p, steps=args.steps)
                 for s in seeds
             ]
-
-        print(f"{'Model (1.6s train)':<30s} | {'Params':>6s} | {'T=248 (8 blind)':>20s} | {'T=256 (12.8s)':>20s}", flush=True)
-        print("-" * 88, flush=True)
+            for k in ("classical_ekf", "gru", "dg_kalman")
+        }
+        print(f"{'Model (1.6s train)':<32s} | {'Params':>7s} | {'T=248 (8 blind)':>20s} | {'T=256 (12.8s)':>20s}", flush=True)
+        print("-" * 92, flush=True)
         per_flight_log = {}
         for k, lbl, np_str in (
-            ("classical_ekf", "Classical Mahalanobis EKF", "42+hand"),
+            ("classical_ekf", "Classical Cov-Scaled Chi2 EKF", "42+chi2"),
             ("gru", "GRU (+ fixes)", "7.4k"),
             ("dg_kalman", "DirectGaugeKalmanSE3", "158"),
         ):
@@ -327,7 +396,7 @@ def main():
                 seed_degs, seed_rmses = [], []
                 pf_d = {name: [] for name in TEST_SEQS}
                 pf_p = {name: [] for name in TEST_SEQS}
-                for s_i, m in enumerate(cl_models[k]):
+                for m in cl_models[k]:
                     d_all, p_sq = [], []
                     with torch.no_grad():
                         for f_i, name in enumerate(TEST_SEQS):
@@ -346,13 +415,13 @@ def main():
                 cols.append(f"{np.mean(seed_degs):4.1f}±{np.std(seed_degs):3.1f}°/{np.mean(seed_rmses):4.2f}±{np.std(seed_rmses):4.2f}m")
                 if T_ev == 248:
                     per_flight_log[lbl] = (pf_d, pf_p, seed_degs, seed_rmses)
-            print(f"{lbl:<30s} | {np_str:>6s} | {cols[0]:>20s} | {cols[1]:>20s}", flush=True)
+            print(f"{lbl:<32s} | {np_str:>7s} | {cols[0]:>20s} | {cols[1]:>20s}", flush=True)
 
         print(f"  Per-Flight Breakdown at T=248 (8 blind steps post-fix, {mode_name}):", flush=True)
         for lbl, (pf_d, pf_p, sd, sp) in per_flight_log.items():
             f_str = " | ".join(f"{n[:5]}:{np.mean(pf_d[n]):4.1f}°/{np.mean(pf_p[n]):4.2f}m" for n in TEST_SEQS)
             s_str = ", ".join(f"s{i}={sd[i]:.1f}°/{sp[i]:.2f}m" for i in range(3))
-            print(f"    {lbl:<26s}: {f_str}", flush=True)
+            print(f"    {lbl:<30s}: {f_str}", flush=True)
             print(f"      seeds: [{s_str}]", flush=True)
 
     print(f"\nAudit complete in {time.time() - t0:.1f}s on CPU.", flush=True)
