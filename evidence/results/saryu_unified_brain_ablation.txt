@@ -1,0 +1,9 @@
+=== #64 COMPONENT ABLATION STUDY (100% Closed-Loop 3D Occluded Docking, 3 seeds) ===
+Variant                            |  1x (T=24) Succ / Dist |  3x (T=64) Succ / Dist
+------------------------------------------------------------------------------------
+Full Unified Saryu Brain (1.9k)    |   22.1% /  1.68m      |   26.8% /  2.32m
+  - w/o PureHH (no slip mode)      |   22.4% /  1.67m      |   27.1% /  4.01m
+  - w/o Kalman Gate (fixed K=0.5)  |    8.9% /  1.65m      |    1.0% /  2.09m
+  - w/o SE(3)<->Mat2D World Bind   |    0.8% /  2.20m      |    0.0% /  3.41m
+
+Done in 3154.0s on CPU.

@@ -1,0 +1,316 @@
+% Saryu, Paper C draft v2 (post-independent-review correction).
+% Build:  cd paper && pdflatex paperC && pdflatex paperC
+\documentclass[10pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,xcolor,microtype,caption,enumitem,graphicx,float}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\definecolor{accent}{HTML}{1F4E79}
+\definecolor{muted}{HTML}{6B7280}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\SO}{\mathrm{SO}}
+\newcommand{\SE}{\mathrm{SE}}
+\newcommand{\Spin}{\mathrm{Spin}}
+\newcommand{\SL}{\mathrm{SL}}
+\newcommand{\SU}{\mathrm{SU}}
+\newcommand{\Orth}{\mathrm{O}}
+\newcommand{\tr}{\operatorname{tr}}
+\newcommand{\norm}[1]{\left\|#1\right\|}
+
+\title{\textbf{Factorized Geometric State-Space Models:\\Direct-Gauge $\SE(3)$, Directed Manifold Coupling,\\and Curvature-Specialized Recurrent Memory}\\[4pt]
+\large Technical Report --- Draft v2 (Corrected)}
+\author{Varun Sharma}
+\date{30 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Standard sequence architectures---Transformers, GRUs, and Euclidean state-space models---force heterogeneous physical and informational dynamics into a single undifferentiated latent vector or growing key--value cache. We ask: \emph{why should a system represent fundamentally different state relationships using the same mathematical structure?} We investigate an alternative principle: \emph{different forms of state should retain their own mathematical structure, with directed coupling occurring only where the underlying dynamics require it}. We instantiate this principle in \textbf{Saryu}, an architecture with $O(1)$ inference memory in sequence length combining: (i)~\textbf{Direct-Gauge Dual-Quaternion $\SE(3)$} and innovation-gated \textbf{Neural EKF} layers for rigid-body motion; (ii)~\textbf{Pure Householder Orthogonal Transport} ($\Orth(d)$, $g=0$) for discrete non-commutative modes; (iii)~\textbf{Householder Delta-Rule Matrix Memory} ($\mathrm{Matrix2D}$) for associative recall; and (iv)~projective log-normalized \textbf{$\SL(2,\R)$ Hyperbolic Spinor} transport for hierarchical depth tracking. The open-loop group transport streams support associative $O(\log T)$ parallel prefix scans in training matching $O(1)$ step-by-step inference to $<5\times 10^{-6}$ for $\Spin(3)$/$\SE(3)$ and $1.18\times 10^{-5}$ for projective $\SL(2,\R)$, while the state-dependent Kalman layer trains sequentially. On held-out difficult flights of the ETH Z\"urich EuRoC MAV dataset (using ground-truth-derived 20~Hz body-frame increments corrupted by real gyro bias, unknown 3D mounting, and noise), a \textbf{158-parameter differentiable \texttt{DirectGaugeKalmanSE3} estimator learns sensor calibration, process noise, and outlier rejection end-to-end without datasheet noise $\sigma$ or hand-set $Q/R$, roughly matching a properly debiased, residual-gated classical EKF} ($0.13$--$0.16\text{ m}$ vs.\ $0.13$--$0.15\text{ m}$ clean; $0.50$--$0.53\text{ m}$ vs.\ $0.40$--$0.57\text{ m}$ under 30\% unlabeled outliers) while outperforming a 7.4k-parameter GRU by $10\times$--$38\times$. Across controlled $8\times$--$16\times$ extrapolation benchmarks, we further show that uncoupled parallel streams fail on coupled physical tasks whereas directed geometric coupling succeeds, and we document every negative result, baseline correction, and scope boundary openly.
+\end{abstract}
+
+% ======================================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Why should an embodied system represent fundamentally different state relationships---3D rigid-body motion, discrete non-commutative mode switches, associative object--location bindings, and nested hierarchical structures---using the same flat Euclidean vector space? Dominant sequence architectures collapse all of these into either an $O(T)$ attention cache or a single undifferentiated $O(1)$ vector recurrence. While flexible at short horizons, unstructured Euclidean states often degrade under length extrapolation and spend parameters approximating rigid-body kinematics and coordinate-frame changes from scratch.
+
+This report investigates an alternative architectural principle: \textbf{factorized geometric state with directed manifold coupling}. We organize our investigation around three testable hypotheses:
+\begin{enumerate}[leftmargin=*,itemsep=2pt,topsep=3pt]
+  \item \textbf{Geometric specialization:} Different state geometries preserve different structural relationships as sequence length increases.
+  \item \textbf{Directed coupling:} Separate geometric representations require explicit, physically meaningful cross-manifold interfaces to cooperate on coupled dynamics; uncoupled parallel concatenation fails.
+  \item \textbf{Efficient composition:} These specialized representations can be combined with $O(1)$ inference memory in sequence length, and associative $O(\log T)$ parallel training scans for all state-independent group transports.
+\end{enumerate}
+
+\paragraph{Contributions.}
+\begin{enumerate}[leftmargin=*,itemsep=2pt,topsep=3pt]
+  \item \textbf{Factorized geometric state} (Section~\ref{sec:method}): exact definitions and parameter accounting ($42$ and $158$ learned parameters) for $\mathrm{Lie\text{-}Spin}(3)$, $\mathrm{DualQuatSE3}$, $\mathrm{DirectGaugeKalmanSE3}$, and projective $\SL(2,\R)$ layers.
+  \item \textbf{Directed geometric coupling} (Section~\ref{sec:coupling}): explicit cross-manifold interfaces---\emph{world-frame object binding} ($\SE(3) \leftrightarrow \mathrm{Matrix2D}$) and \emph{contact-mode twist gating} ($\mathrm{PureHH} \to \SE(3)$)---tested against uncoupled parallel controls.
+  \item \textbf{Exact parallel recurrence} (Section~\ref{sec:scans}): associative $O(\log T)$ parallel prefix scans for open-loop $\Spin(3)$, $\SE(3)$, $\mathrm{ContactGatedSE3}$, and fp32-safe projective $(\hat{S}, \ell)$ $\SL(2,\R)$ ($2.35\times$--$4.34\times$ CPU scan speedups; parity $<5\times 10^{-6}$ for $\Spin(3)$/$\SE(3)$ and $1.18\times 10^{-5}$ for $\SL(2,\R)$).
+  \item \textbf{Geometric specialization under extrapolation} (Section~\ref{sec:specialization}): controlled $8\times$--$16\times$ extrapolation experiments across $\SO(3)$, $Q_8$, $S_4$, $A_5$, coupled $\SE(3)$, and binary parse trees, explicitly noting task qualifications and training vs.\ representational limits.
+  \item \textbf{Real-trajectory validation and transparent falsification} (Sections~\ref{sec:euroc}--\ref{sec:limits}): evaluation on 4 held-out difficult EuRoC MAV trajectories against a corrected, debiased classical EKF (recording our own baseline bug retraction), exploratory closed-loop 3D occluded docking with component ablations, and explicit scope boundaries.
+\end{enumerate}
+
+Every quantitative figure traces to a versioned script and raw log in \texttt{evidence/results/} and \texttt{evidence/CLAIMS.md} (\#55--\#65). Our standalone reproducibility package invites independent external replication; it has not yet been replicated outside this project beyond a pre-publication code review that caught two faults in our initial classical EKF baseline (Section~\ref{sec:euroc}).
+
+% ======================================================================================
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{State-space models and linear recurrences.}
+Modern linear RNNs and SSMs---including Mamba~\cite{gu2024mamba}, DeltaNet~\cite{yang2024deltanet}, DeltaProduct~\cite{siems2025deltaproduct}, and Saryu Papers~A and~B---achieve parallel training with $O(1)$ inference memory in sequence length. Prior work established that diagonal transitions cannot track non-commutative finite groups~\cite{merrill2024illusion,grazzi2024negative}, motivating Householder-product recurrences. We note that we do not directly benchmark Mamba or DeltaProduct in this report, comparing instead against GRU, 2-layer causal Transformers, Cayley $\SO(4)$ orthogonal RNNs, and classical $\SE(3)$ EKF baselines.
+
+\paragraph{Geometric, equivariant, and dual-quaternion robotics.}
+Classical visual--inertial odometry (EKF/MSCKF, GTSAM) uses exact Lie-group $\SE(3)$ kinematics and residual/Mahalanobis outlier gating, typically requiring datasheet noise parameters and hand-tuned covariance matrices. $\SE(3)$-equivariant networks (\texttt{e3nn}, \texttt{SE(3)-Transformer}) enforce spatial equivariance on static point clouds rather than sequential state tracking. Dual-quaternion parameterizations of $\SE(3)$ are classical in rigid-body kinematics; here we embed direct-gauge dual quaternions into a differentiable recurrent layer (open-loop parallel-scannable; innovation-gated Kalman fusion trained sequentially) and couple them to orthogonal and associative memory streams.
+
+\paragraph{Hyperbolic sequence models.}
+Recent works pair hyperbolic geometry with sequence modeling, including HiM-Lorentz~\cite{patil2025him}, HMamba~\cite{zhang2025hmamba}, GTR-Mamba~\cite{gtrmamba2025}, Riemannian--Lorentz fusion~\cite{patro2026rlpf}, and hyperbolic LLM surveys~\cite{patil2025survey}. Many hyperbolic SSMs run a Euclidean SSM core and project via tangent-space $\exp_0/\log_0$ maps. We test an associative projective $\SL(2,\R)$ matrix recurrence directly on the group with an fp32-safe $O(\log T)$ parallel scan.
+
+% ======================================================================================
+\section{Factorized Geometric State-Space Primitives}
+\label{sec:method}
+
+Let $x_{1:T} \in \R^{T \times d}$ denote an input sequence. Each geometric stream maintains an $O(1)$-in-$T$ state updated by an associative group or rank-1 operator.
+
+\subsection{Exact $\mathrm{Lie\text{-}Spin}(3)$ and Double-Cover Gauge Invariance}
+For each head $h \in \{1,\dots,H\}$, a linear projection produces a half-angle Lie-algebra generator $v_{t,h} \in \R^3 \cong \mathfrak{so}(3)$, mapped to a unit quaternion rotor $r_{t,h} \in \Spin(3) \cong \SU(2)$ via the exact Taylor-safe exponential map:
+\begin{equation}
+  r(v) = \Big(\cos\norm{v},\; \frac{\sin\norm{v}}{\norm{v}}\, v\Big) \in \mathbb{S}^3, \qquad
+  q_t = r_t \otimes q_{t-1}.
+\end{equation}
+Note the exact half-angle convention: for a true 3D axis-angle rotation vector $\omega \in \R^3$, the corresponding unit quaternion is $r(\omega/2)$ (pinned to $<10^{-6}$ against Rodrigues' formula by \texttt{test\_lie\_exp\_rotor\_half\_angle\_matches\_rodrigues}). Because $\Spin(3) \to \SO(3)$ is a 2-to-1 double cover ($+q$ and $-q$ map to the same rotation), linear readouts of $q_t$ suffer sign-flip confusion on $\SO(3)$ subgroups such as $A_5$. We therefore use the quadratic even readout $q \mapsto R(q) \in \SO(3) \subset \R^9$, which satisfies $R(-q) = R(q)$ identically. Conversely, on double-cover subgroups such as $Q_8$ where $+q \neq -q$, raw spinor readout $q_t$ is required (Section~\ref{sec:specialization}).
+
+\subsection{Dual-Quaternion $\SE(3)$ Transport and Direct-Gauge Readout}
+Rigid-body kinematics $R_t = R_{t-1}\exp([\omega_t]_\times)$, $p_t = p_{t-1} + R_t v_t$ form the semi-direct product $\SE(3) = \SO(3) \ltimes \R^3$, double-covered by unit dual quaternions $\hat{q} = q_r + \varepsilon q_d$ ($\varepsilon^2 = 0$, 8 scalars per head). Given body-frame angular and linear increments $(\omega_t, v_t)$, the step dual rotor uses half-angle $\omega_t/2$:
+\begin{equation}
+  \hat{r}_t = r(\omega_t/2) + \varepsilon \Big(\tfrac{1}{2}\, r(\omega_t/2) \otimes (0, v_t)\Big), \qquad
+  \hat{q}_t = \hat{q}_{t-1} \otimes \hat{r}_t = (q_{r,t-1} r_{r,t}) + \varepsilon(q_{r,t-1} r_{d,t} + q_{d,t-1} r_{r,t}).
+\end{equation}
+The double-cover gauge-invariant pose readout recovers rotation and world translation:
+\begin{equation}
+  R_t = R(q_{r,t}) \in \SO(3), \qquad p_t = 2\,\mathrm{Im}\big(q_{d,t} \otimes q_{r,t}^*\big) \in \R^3,
+\end{equation}
+both strictly invariant under $(q_r, q_d) \mapsto (-q_r, -q_d)$.
+
+\paragraph{Small-angle scale ambiguity and Direct-Gauge readout.}
+On high-rate real trajectories (20~Hz, $\sim 15^\circ$ per 0.8~s window), an unconstrained linear readout $\hat{R}_t = W_{\mathrm{dec}} W_{\mathrm{out}} [R(q_{r,t}), p_t]$ permits $\omega_{\mathrm{proj}}$ to learn an arbitrary angular scale $c \neq 1$, since $\sin(c\theta)/c \approx \theta$ for small $\theta$. This fits $1\times$ windows accurately but wraps at $4\times$--$16\times$ (Section~\ref{sec:euroc}). \textbf{Direct-Gauge $\SE(3)$} (\texttt{DirectGaugeDualQuatSE3}) removes this ambiguity by emitting $(R(q_r), p(q_r, q_d))$ directly on the unit-scale manifold with zero rescaling layers. Its entire learned parameterization is two linear calibration maps $w_{\mathrm{cal}}, v_{\mathrm{cal}}: \R^6 \to \R^3$ ($2 \times 21 = 42$ parameters; $w_{\mathrm{cal}}$ absorbs the $1/2$ factor).
+
+\subsection{Direct-Gauge Neural EKF (\texttt{DirectGaugeKalmanSE3})}
+To bound open-loop $\sqrt{T}$ drift under variable blackouts and unlabeled outlier fixes, \texttt{DirectGaugeKalmanSE3} augments $\hat{q}_t$ with scalar variances $(P_{r,t}, P_{p,t}) > 0$. Because the Kalman gain depends on the recurrent state, \textbf{\texttt{DirectGaugeKalmanSE3.forward()} trains sequentially over time} (while remaining $O(1)$ memory in sequence length at inference):
+\begin{enumerate}[leftmargin=*,itemsep=1pt,topsep=2pt]
+  \item \textbf{Predict:} $\hat{q}_t^- = \hat{q}_{t-1} \otimes \hat{r}_t$, $P_{r,t}^- = P_{r,t-1} + q_{\mathrm{proc},r}$, $P_{p,t}^- = P_{p,t-1} + q_{\mathrm{proc},p}$ (2 learned log-variance parameters).
+  \item \textbf{Innovation-gated update (when fix mask $m_t = 1$):} extract anchor quaternion $q_{\mathrm{obs}}$ via 4-branch Shepperd extraction (\texttt{rot9\_to\_quat}), align hemisphere ($\tilde{q}_{\mathrm{obs}} = \operatorname{sign}\langle q_r^-, q_{\mathrm{obs}}\rangle q_{\mathrm{obs}}$), compute geometric innovations $\delta_r = 1 - |\langle q_r^-, q_{\mathrm{obs}}\rangle|$ and $\delta_p = \norm{p_{\mathrm{obs}} - p^-}_2$, predict measurement variances $(R_r, R_p) = \mathrm{softplus}(f_\theta(\delta_r, \delta_p, P_r^-, P_p^-)) + 10^{-4}$ (a $4 \to 16 \to 2$ MLP, 114 parameters), and apply $K_r = m_t P_r^- / (P_r^- + R_r)$, $K_p = m_t P_p^- / (P_p^- + R_p)$ via hemisphere-aligned NLERP on $\Spin(3)$ and linear fusion on $\R^3$, updating $P \leftarrow (1-K)P^-$.
+\end{enumerate}
+Total learned parameters: $42 + 2 + 114 = \mathbf{158}$ (zero supplied calibration or datasheet noise $\sigma$).
+
+\subsection{Directed Geometric Coupling}
+\label{sec:coupling}
+We define two explicit directed cross-manifold couplings:
+\begin{itemize}[leftmargin=*,itemsep=2pt,topsep=3pt]
+  \item \textbf{Object-Centric $\SE(3) \leftrightarrow \mathrm{Matrix2D}$ (\texttt{ObjectCentricSE3Matrix2D}):} On write, local ego-frame object observations $(R_{\mathrm{loc}}, p_{\mathrm{loc}})$ are lifted into world coordinates via the ego dual-quaternion pose ($R_w = R_{\mathrm{ego}} R_{\mathrm{loc}}$, $p_w = p_{\mathrm{ego}} + R_{\mathrm{ego}} p_{\mathrm{loc}}$) and written into $\mathrm{Matrix2D}$ ($S_t = S_{t-1} + \beta_t k_t (v_w^\top - k_t^\top S_{t-1})$). On query, recalled world poses are transformed back into the \emph{current} ego frame via exact $\SE(3)$ inversion ($R_{\mathrm{rel}} = R_{\mathrm{ego}}^\top R_{\mathrm{rec}}$, $p_{\mathrm{rel}} = R_{\mathrm{ego}}^\top (p_{\mathrm{rec}} - p_{\mathrm{ego}})$).
+  \item \textbf{Contact-Mode Gated $\SE(3)$ (\texttt{ContactGatedSE3Layer}):} $\mathrm{PureHH}$ ($\Orth(d)$, $g=0$) tracks hidden discrete contact regimes (\texttt{FREE}/\texttt{SLIP}/\texttt{JAM}) and outputs compliance gates $(g_w, g_v) \in (0,1)^2$ modulating the Lie-algebra twists $(\omega_t, v_t)$ \emph{before} the $O(\log T)$ dual-quaternion parallel scan. Both stages remain parallel-scannable in training and $O(1)$ at inference.
+\end{itemize}
+
+\subsection{Projective $\SL(2,\R)$ Hyperbolic Spinor Transport}
+\label{sec:sl2r}
+We parameterize traceless generators $X(a,b,c) = \begin{pmatrix} a & b+c \\ b-c & -a \end{pmatrix} \in \mathfrak{sl}(2,\R)$ with bounded inputs $(a,b,c) = 0.65\tanh(W_v x_t)$ and exact closed-form exponential $\exp(X) = c_0(\Delta) I + c_1(\Delta) X \in \SL(2,\R)$, where $\Delta = a^2 + b^2 - c^2$ selects hyperbolic ($\Delta \ge 0$) or elliptic ($\Delta < 0$) branches.
+
+Because $\SL(2,\R)$ is non-compact, computing $\det(S_t) = a d - b c$ in raw matrix products squares entries that grow as $e^{O(T)}$; by $T=64$ these squared intermediate terms exceed the float32 maximum ($\approx e^{88.7}$), producing \texttt{inf - inf = NaN}. We eliminate overflow by storing projective pairs $(\hat{S}_t, \ell_t)$ with $\norm{\hat{S}_t}_F = 1$ and $S_t = e^{\ell_t}\hat{S}_t$. Composition remains strictly associative:
+\begin{equation}
+  (\hat{S}_2, \ell_2) \circ (\hat{S}_1, \ell_1) = \Big(\frac{\hat{S}_2 \hat{S}_1}{\norm{\hat{S}_2 \hat{S}_1}_F},\;\; \ell_2 + \ell_1 + \log\norm{\hat{S}_2 \hat{S}_1}_F\Big),
+\end{equation}
+enabling an fp32-safe $O(\log T)$ Hillis--Steele parallel prefix scan. We read out bounded Poincar\'e-disk coordinates $(u,v) \in \mathbb{D}^2$ and exact hyperbolic radius $r = \operatorname{arcosh}(\tfrac{1}{2}e^{2\ell_t})$ without exponentiating $e^{2\ell_t}$:
+\begin{equation}
+  u = \frac{2(\hat{a}\hat{b} + \hat{c}\hat{d})}{1 + 2e^{-2\ell_t}}, \qquad
+  v = \frac{\hat{a}^2 + \hat{c}^2 - \hat{b}^2 - \hat{d}^2}{1 + 2e^{-2\ell_t}}, \qquad
+  r = 2\ell_t + \log\Big(\tfrac{1}{2}\big(1 + \sqrt{1 - 4e^{-4\ell_t}}\big)\Big).
+\end{equation}
+
+\subsection{Exact $O(\log T)$ Parallel Scans and Step Parity}
+\label{sec:scans}
+Open-loop group transport streams use associative Hillis--Steele prefix scans ($O(\log T)$ depth, $O(T\log T)$ work; convertible to Blelloch $O(T)$ work) and are pinned by 9/9 passing unit tests (\texttt{tests/test\_spinor\_se3.py}):
+\begin{itemize}[leftmargin=*,itemsep=1pt,topsep=2pt]
+  \item \texttt{LieSpin3Layer} ($T=64/512$, CPU): $2.35\times$/$2.59\times$ speedup over sequential, \texttt{forward()==step()} parity $1.43\times 10^{-6}$, $1.71\text{ ms/step}$ ($586\text{ Hz}$) (\texttt{saryu\_spinor\_verify.txt}).
+  \item \texttt{DualQuatSE3Layer} ($T=128$, CPU): $4.34\times$ speedup ($159.7\text{ ms} \to 36.8\text{ ms}$), parity $4.47\times 10^{-6}$, $3.85\text{ ms/step}$ ($260\text{ Hz}$) (\texttt{saryu\_spinor\_se3\_verify.txt}).
+  \item Projective \texttt{HyperbolicSL2RLayer} ($T=64$, CPU): parity $\epsilon_{\hat{S}} = 1.18\times 10^{-5}$, $\epsilon_{\ell} = 8.11\times 10^{-6}$, zero float32 overflow (\texttt{saryu\_hyperbolic\_sl2r\_verify.txt}).
+\end{itemize}
+
+% ======================================================================================
+\section{Geometric Specialization Under Extrapolation}
+\label{sec:specialization}
+
+\subsection{Continuous $\SO(3)$, Non-Abelian Groups ($Q_8, S_4, A_5$), and Coupled $\SE(3)$}
+Table~\ref{tab:se3_and_coupling} summarizes 3-seed $16\times$ extrapolation ($T=8 \to T=128$) on coupled 3D rigid-body dead-reckoning ($p_t = p_{t-1} + R_t v_t$) and simultaneous $\SO(3)\times S_4$ (\texttt{saryu\_spinor\_se3\_verify.txt}). Note that the synthetic $\SE(3)$ task is generated by the same recursion \texttt{DualQuatSE3} implements, and GRU/Transformer already fail at $1\times$ ($48.0^\circ$--$52.7^\circ$); this experiment is therefore a controlled inductive-bias check rather than a matched-$1\times$ divergence test.
+
+On continuous $\SO(3)$ alone (\texttt{saryu\_spinor\_verify.txt}), $2.0\text{k}$ \texttt{Lie-Spin(3) Even} achieves $1.66^\circ/3.33^\circ/4.66^\circ$ ($1\times/4\times/8\times$) vs.\ $125^\circ$ for GRU and PureHH. On $Q_8$ ($+q \neq -q$), raw $q$ reaches $100.0\%$ at $8\times$ while even $R(q)$ drops to $15.3\%$ (quotienting $\pm 1$); conversely on 60-state $A_5 \subset \SO(3)$, even $R(q)$ lifts $8\times$ accuracy from $38.3\%$ to $98.4\%$. On $S_4$, PureHH holds $92.4\%$ while trained \texttt{Lie-Spin(3)} ($7.4\%$) and $\Spin^c(3)$ ($4.7\%$) fail at $8\times$--$16\times$. \textbf{Important mathematical clarification:} $S_4$ is isomorphic to the chiral octahedral rotation group and embeds faithfully in $\SO(3)$ (all 24 elements have $\det = +1$). Thus \texttt{Lie-Spin(3)}'s failure on $S_4$ is an \emph{optimization/training failure}, not a representational impossibility.
+
+\begin{table}[H]
+\centering
+\caption{3-seed $16\times$ length extrapolation ($T=8 \to T=128$, CPU). Left: coupled 3D $\SE(3)$ dead-reckoning (geodesic deg / relative pos RMSE). Right: simultaneous $\SO(3)\times S_4$. Source: \texttt{saryu\_spinor\_se3\_verify.txt}.}
+\label{tab:se3_and_coupling}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrr@{\hspace{16pt}}lrr}
+\toprule
+\multicolumn{4}{c}{\textbf{Coupled $\SE(3)$ ($p_t = p_{t-1} + R_t v_t$)}} & \multicolumn{3}{c}{\textbf{Simultaneous $\SO(3) \times S_4$}} \\
+\cmidrule(r){1-4} \cmidrule(l){5-7}
+Model & Params & $1\times$ ($T=8$) & $16\times$ ($T=128$) & Model & Params & $16\times$ ($T=128$) \\
+\midrule
+GRU & 7.0k & $48.0^\circ$/0.579 & $127.5^\circ$/1.045 & GRU & 7.6k & $128.1^\circ$/20.6\% \\
+2L Transformer & 17.8k & $52.7^\circ$/0.616 & $128.9^\circ$/1.000 & 2L Transformer & 18.5k & $128.6^\circ$/9.2\% \\
+PureHH ($n_{\text{refl}}=4$) & 6.3k & $20.4^\circ$/0.499 & $124.7^\circ$/1.008 & PureHH ($n_{\text{refl}}=4$) & 7.0k & $124.9^\circ$/59.6\% \\
+Cayley $\SO(4)$ & 2.0k & $10.4^\circ$/0.376 & $88.8^\circ$/0.913 & Cayley $\SO(4)$ & 2.7k & $97.3^\circ$/5.1\% \\
+Lie-Spin(3) (no dual) & 2.2k & $20.3^\circ$/0.702 & $123.0^\circ$/1.035 & $\Spin^c(3)$ (falsified) & 4.5k & $17.5^\circ$/4.7\% \\
+\textbf{Dual-Quat $\SE(3)$} & \textbf{3.0k} & \textbf{0.1$^\circ$/0.001} & \textbf{0.7$^\circ$/0.002} & \textbf{Hybrid HH $\|$ Spin(3)} & \textbf{5.1k} & \textbf{7.5$^\circ$/98.6\%} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Directed Coupling vs.\ Uncoupled Parallel Concatenation}
+Table~\ref{tab:directed_coupling} compares directed geometric coupling against uncoupled parallel concatenation on two coupled tasks (noting that the uncoupled controls lack an explicit frame-change mechanism; adding a generic learned bilinear/MLP coupling control is planned for the conference revision):
+\begin{enumerate}[leftmargin=*,itemsep=1pt,topsep=2pt]
+  \item \textbf{Object-Centric 3D Scene Memory (\#59B):} Glimpse 4 static 3D objects in local ego-frame at $t=0\dots 3$, wander blindly in $\SE(3)$ for up to $T=96$ ($8\times$), and predict a queried object's 3D pose in the \emph{current} ego frame. Uncoupled $\SE(3) \| \mathrm{Matrix2D}$ fails ($105.4^\circ/0.925$ at $1\times \to 119.3^\circ/1.032$ at $8\times$), whereas \texttt{ObjectCentricSE3Matrix2D} holds $17.5^\circ/0.027$ ($1\times$) $\to 17.3^\circ/0.039$ ($8\times$).
+  \item \textbf{Hybrid Non-Smooth Contact/Slip/Jam Physics (\#60):} Commanded 3D twists pass through a hidden 6-state $S_3$ contact regime (\texttt{FREE} $1.0/1.0$, \texttt{SLIP} $0.5/0.25$, \texttt{JAM} $0.0/0.0$) driven by sparse tactile transitions. Smooth $\SE(3)$ alone ($50.2^\circ/0.57$ at $1\times \to 126.1^\circ/1.23$ at $8\times$) and uncoupled $\mathrm{PureHH} \| \SE(3)$ ($48.7^\circ/0.55 \to 125.2^\circ/1.20$) collapse, whereas \texttt{ContactGatedSE3Layer} holds $2.0^\circ/0.02$ ($1\times$) $\to 8.0^\circ/0.08$ ($8\times$) and $100.0\%$ mode accuracy.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\caption{Directed geometric coupling vs.\ uncoupled parallel controls (3 seeds, $T=12 \to 8\times\, T=96$, CPU). Sources: \texttt{saryu\_kalman\_obj\_se3\_verify.txt} and \texttt{saryu\_contact\_gated\_se3\_verify.txt}.}
+\label{tab:directed_coupling}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrr@{\hspace{14pt}}lrrr}
+\toprule
+\multicolumn{4}{c}{\textbf{Object-Centric 3D Memory ($T=12 \to 96$)}} & \multicolumn{4}{c}{\textbf{Hybrid Contact/Slip/Jam ($T=12 \to 96$)}} \\
+\cmidrule(r){1-4} \cmidrule(l){5-8}
+Model & Params & $1\times$ & $8\times$ & Model & Params & $1\times$ & $8\times$ \\
+\midrule
+GRU & 7.9k & $126.1^\circ$/0.793 & $128.4^\circ$/0.945 & GRU & 7.2k & $76.5^\circ$/0.80$\mid$99.9\% & $127.9^\circ$/1.01$\mid$70.6\% \\
+2L Transformer & 18.7k & $124.9^\circ$/0.941 & $127.9^\circ$/0.999 & 2L Transformer & 18.1k & $76.4^\circ$/0.82$\mid$57.4\% & $126.4^\circ$/0.99$\mid$14.8\% \\
+Uncoupled $\SE(3)\|\mathrm{Mat2D}$ & 7.6k & $105.4^\circ$/0.925 & $119.3^\circ$/1.032 & Uncoupled $\mathrm{HH}\|\SE(3)$ & 5.1k & $48.7^\circ$/0.55$\mid$100\% & $125.2^\circ$/1.20$\mid$71.2\% \\
+\textbf{Obj-$\SE(3)\leftrightarrow$Mat2D} & \textbf{5.0k} & \textbf{17.5$^\circ$/0.027} & \textbf{17.3$^\circ$/0.039} & \textbf{ContactGatedSE3} & \textbf{5.6k} & \textbf{2.0$^\circ$/0.02$\mid$100\%} & \textbf{8.0$^\circ$/0.08$\mid$100\%} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Hierarchical Parse-Tree Tracking with Projective $\SL(2,\R)$ (\#65)}
+We generate valid random walks on an infinite binary syntax tree with actions $\{0:\text{PUSH\_LEFT},\, 1:\text{PUSH\_RIGHT},\, 2:\text{POP\_PARENT}\}$ (sampling $\{0,1\}$ uniformly at depth $0$, and $(0.38, 0.38, 0.24)$ at depth $>0$). At each step $t$, models predict scalar tree depth $d_t$ (Depth MAE) and root-branch ancestry $b_t \in \{\text{root}, \text{left}, \text{right}\}$ (accuracy \%). Models are trained at $T=12$ and evaluated at $1\times$ ($T=12$), $4\times$ ($T=48$), and $8\times$ ($T=96$).
+
+\begin{table}[H]
+\centering
+\caption{Binary parse-tree extrapolation (Depth MAE / Root-Branch Acc \%, 3 seeds, CPU). Source: \texttt{saryu\_hyperbolic\_sl2r\_verify.txt}.}
+\label{tab:sl2r_tree}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Model (trained $T=12$) & Params & $1\times$ ($T=12$) & $4\times$ ($T=48$) & $8\times$ ($T=96$) \\
+\midrule
+GRU & 3.8k & 0.12 / 100.0\% & 14.95 / 98.3\% & 39.78 / \textbf{98.3\%} \\
+2L Causal Transformer & 10.0k & 0.59 / 94.0\% & 16.63 / 86.5\% & 40.95 / 73.8\% \\
+PureHH ($\Orth(d)$) & 2.1k & 0.32 / 95.6\% & 22.15 / 37.5\% & 47.38 / 50.3\% \\
+Lie-Spin(3) ($\SU(2)$) & 1.4k & 0.35 / 81.2\% & 23.33 / 45.3\% & 47.08 / 46.7\% \\
+\textbf{Hyperbolic $\SL(2,\R)$} & \textbf{0.9k} & \textbf{0.14} / 96.4\% & \textbf{1.14} / 95.2\% & \textbf{2.17} / 93.6\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Crucial task qualifications.}
+While all five neural models perform comparably at $1\times$ and diverge sharply at $8\times$---with $0.9\text{k}$ projective $\SL(2,\R)$ reducing depth MAE by $18\times$--$22\times$ relative to GRU, Transformer, PureHH, and Lie-Spin(3)---two qualifications apply: (1)~because every sampled walk is valid, depth equals $\#\text{push} - \#\text{pop}$, which a trivial $+1/-1$ scalar counter solves to $0.00$ MAE; thus this task alone does \emph{not} prove hyperbolic geometry is necessary for depth, and a harder task (such as full ancestor-path or post-pop stack-top recall) is required; (2)~GRU retains $98.3\%$ root-branch accuracy at $8\times$ despite poor depth MAE.
+
+% ======================================================================================
+\section{Real-Trajectory Validation: EuRoC MAV Audit (\#62--\#63)}
+\label{sec:euroc}
+
+\paragraph{Dataset and exact sensor provenance.}
+We evaluate on all 11 sequences of the ETH Z\"urich EuRoC MAV dataset (\texttt{state\_groundtruth\_estimate0/data.csv}, 200~Hz downsampled to 20~Hz, $\Delta t \approx 0.05\text{ s}$): 7 \texttt{easy/medium} training flights ($18{,}357$ frames) and 4 held-out \texttt{difficult} test flights (\texttt{MH\_04}, \texttt{MH\_05}, \texttt{V1\_03}, \texttt{V2\_03}; $8{,}585$ frames). Consecutive ground-truth poses $(R_{t-1}, p_{t-1}) \to (R_t, p_t)$ are converted into body-frame motion increments $(w_{\mathrm{body}}, v_{\mathrm{body}})$ and corrupted by the real time-varying ADIS16448 gyro bias $b_w(t)$ (never fed to or subtracted by any estimator), a fixed unknown Haar-random 3D mounting rotation with $\pm 8\%$ skew ($M_w, M_v$), and Gaussian noise ($\sigma=0.015$). \textbf{Explicit provenance boundary:} because $(w_{\mathrm{body}}, v_{\mathrm{body}})$ are derived from consecutive ground-truth poses rather than an independent onboard odometry pipeline or raw 200~Hz gravity-coupled accelerometers (\texttt{imu0/data.csv}), this benchmark tests \emph{online self-calibration and outlier-robust $\SE(3)$ estimation on real agile 6-DoF flight trajectories}, not raw-IMU visual--inertial odometry.
+
+\paragraph{Corrected Classical EKF baseline (and public retraction of earlier error).}
+An earlier draft of this audit reported a $2.3\times$--$6.4\times$ advantage over a classical EKF. Independent code review caught two faults in that classical baseline: (A)~passing full-angle $\hat{w}$ into \texttt{lie\_exp\_rotor} instead of half-angle $\hat{w}/2$ (rotating $2\times$ too far per step, whereas learned models absorbed $1/2$ inside $w_{\mathrm{cal}}$), and (B)~plain ridge LSQ suffering errors-in-variables attenuation under $\sigma=0.015$ noise. Fixing both---applying $0.5\hat{w}$ and debiased least squares $(X^\top X - N)^{-1} X^\top Y$ using the known datasheet noise $\sigma=0.015$, paired with scalar-variance $3.5\sigma$ normalized-residual gating ($|\delta_r|/\sqrt{P_r+R_r} < 3.5$, $\norm{\delta_p}_2/\sqrt{P_p+R_p} < 3.5$; a component-wise residual gate rather than a full multivariate $\chi^2$ test)---eliminates the claimed advantage over the classical EKF. We record this transparently in Table~\ref{tab:euroc_audit} and \texttt{CLAIMS.md} \#63.
+
+\begin{table}[H]
+\centering
+\caption{EuRoC MAV audit across 4 held-out difficult flights (3 seeds, mean $\pm$ std, CPU) with the \textbf{corrected, debiased classical EKF baseline}. Source: \texttt{saryu\_euroc\_audit.txt}, \texttt{saryu\_euroc\_real\_drone\_verify.txt}.}
+\label{tab:euroc_audit}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrrr}
+\toprule
+Regime & Model & Params & $T=248$ (8 blind) & $T=256$ ($12.8\text{ s}$) \\
+\midrule
+Open-loop & Classical Debiased $\SE(3)$ (FIXED, datasheet $\sigma$) & 42 LSQ & --- & \textbf{23.0$\pm$0.3$^\circ$ / 1.80m} \\
+($0.8\text{ s}$ train) & GRU & 7.0k & --- & $71.8{\pm}5.0^\circ$ / 6.76m \\
+ & Dual-Quat $\SE(3)$ (unconstrained readout) & 3.0k & --- & $93.3^\circ$ / 6.44m \\
+ & DirectGaugeDualQuatSE3 (no datasheet $\sigma$) & 42 & --- & $42.0{\pm}1.8^\circ$ / 3.02m \\
+\midrule
+Clean fixes & Classical Residual-Gated EKF (FIXED, datasheet $\sigma$) & 42+gate & $6.6{\pm}0.0^\circ$ / $0.15{\pm}0.00\text{m}$ & $5.1{\pm}0.0^\circ$ / $0.13{\pm}0.00\text{m}$ \\
+(0\% outliers) & GRU (+ fixes) & 7.4k & $58.4{\pm}2.4^\circ$ / $5.09{\pm}0.04\text{m}$ & $55.7{\pm}3.5^\circ$ / $5.06{\pm}0.04\text{m}$ \\
+ & \textbf{DirectGaugeKalmanSE3} (end-to-end, no $\sigma$, no $Q/R$) & \textbf{158} & \textbf{6.3$\pm$0.0$^\circ$ / 0.16$\pm$0.01m} & \textbf{5.0$\pm$0.1$^\circ$ / 0.13$\pm$0.01m} \\
+\midrule
+Corrupted fixes & Classical Residual-Gated EKF (FIXED, datasheet $\sigma$) & 42+gate & \textbf{7.9$\pm$0.1$^\circ$ / 0.40$\pm$0.01m} & $6.9{\pm}0.2^\circ$ / $0.57{\pm}0.06\text{m}$ \\
+(30\% outliers) & GRU (+ fixes) & 7.4k & $64.2{\pm}3.9^\circ$ / $5.76{\pm}0.13\text{m}$ & $64.0{\pm}3.7^\circ$ / $5.94{\pm}0.14\text{m}$ \\
+ & \textbf{DirectGaugeKalmanSE3} (end-to-end, no $\sigma$, no $Q/R$) & \textbf{158} & $10.1{\pm}0.4^\circ$ / $0.53{\pm}0.05\text{m}$ & \textbf{9.2$\pm$0.4$^\circ$ / 0.50$\pm$0.06m} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{What survives honestly.}
+(1)~Unconstrained \texttt{DualQuatSE3} suffered small-angle scale wrap-around ($6.0^\circ \to 93.3^\circ$); direct-gauge readout eliminates this failure mode. (2)~Without being supplied datasheet sensor noise $\sigma$ or hand-set $Q/R$ matrices, the 158-parameter differentiable \texttt{DirectGaugeKalmanSE3} learns calibration, process noise, and outlier rejection end-to-end from $1.6\text{ s}$ trajectories and \textbf{roughly matches the properly fixed classical EKF} ($0.13$--$0.16\text{ m}$ vs.\ $0.13$--$0.15\text{ m}$ clean; $0.50$--$0.53\text{ m}$ vs.\ $0.40$--$0.57\text{ m}$ under 30\% unlabeled outliers), while outperforming a 7.4k GRU by $10\times$--$38\times$.
+
+% ======================================================================================
+\section{Exploratory Closed-Loop 3D Occluded Docking (\#64)}
+\label{sec:closedloop}
+
+As an exploratory closed-loop test, we combine \texttt{DirectGaugeKalmanSE3}, \texttt{ObjectCentricSE3Matrix2D}, and \texttt{PureHH} in a 1.9k-parameter agent (\texttt{UnifiedSaryuBrain}) on closed-loop 3D occluded docking under online policy rollouts: the agent glimpses 3 static targets at $t=0..2$ in its local frame, wanders blindly under crooked noisy sensors, 30\% outlier fixes, and hidden $S_3$ \texttt{FREE/SLIP} gain shifts ($1.0\times$ vs.\ $0.4\times$), and executes its own predicted body-frame velocity commands to dock within $0.35\text{ m}$.
+
+\begin{table}[H]
+\centering
+\caption{Closed-loop 3D occluded docking under online policy rollouts (3 seeds, CPU) with full component ablations. Sources: \texttt{saryu\_unified\_brain\_verify.txt}, \texttt{saryu\_unified\_brain\_ablation.txt}.}
+\label{tab:closed_loop}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrr}
+\toprule
+Model / Ablation (trained $T=24$) & Params & $1\times$ ($T=24$) Succ / Dist & $3\times$ ($T=64$) Succ / Dist & ms@$T=64$ \\
+\midrule
+GRU ($d=48$) & 16.3k & 0.0\% / 7.58m & 0.0\% / 12.61m & 3.65 \\
+2L Causal Transformer ($d=48$) & 40.2k & 0.0\% / 6.40m & 0.0\% / 12.10m & 18.09 \\
+\textbf{Unified Saryu Brain (Full)} & \textbf{1.9k} & \textbf{22.1\% / 1.68m} & \textbf{26.8\% / 2.32m} & \textbf{4.07} \\
+\midrule
+\quad -- w/o PureHH (no slip mode) & 1.9k & 22.4\% / 1.67m & 27.1\% / 4.01m & --- \\
+\quad -- w/o Kalman Gate (fixed $K=0.5$) & 1.9k & 8.9\% / 1.65m & 1.0\% / 2.09m & --- \\
+\quad -- w/o $\SE(3)\leftrightarrow\mathrm{Mat2D}$ World Binding & 1.9k & 0.8\% / 2.20m & 0.0\% / 3.41m & --- \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+The component ablations cleanly separate each module's role: (i)~removing explicit $\SE(3)\leftrightarrow\mathrm{Mat2D}$ world-frame binding collapses docking completely ($0.8\%$ at $1\times$, $0.0\%$ at $3\times$); (ii)~replacing the learned Kalman outlier gate with a fixed gain $K=0.5$ collapses $3\times$ docking from $26.8\%$ to $1.0\%$ under 30\% outlier fixes; and (iii)~removing PureHH preserves $<0.35\text{ m}$ success on non-slipping rollouts ($27.1\%$ vs.\ $26.8\%$) while worsening $3\times$ mean final distance by $1.73\times$ ($2.32\text{ m} \to 4.01\text{ m}$) when hidden slip modes occur. Because absolute success remains modest ($22.1\%$--$26.8\%$) under a 750-step budget, we treat this as exploratory evidence rather than a headline result.
+
+% ======================================================================================
+\section{Honest Negative Results, Scope Boundaries, and Future Work}
+\label{sec:limits}
+
+\begin{itemize}[leftmargin=*,itemsep=2pt,topsep=3pt]
+  \item \textbf{Frozen-vision LIBERO-10 A/B (\#61):} Adding a zero-init \texttt{ContactGatedSE3Layer} residual to frozen-\texttt{DINOv3} \texttt{Saryu-Fast} gave $22/50$ vs.\ $22/50$ rollouts on 1$\times$ T4 (no difference detected at $n=50$; 95\% CI roughly $\pm 14$ pts) while increasing training time $1.75\times$ ($29.1$ vs.\ $16.6\text{ min}$). LIBERO provides exact noiseless world-frame end-effector pose at every step, so visual representation quality is the dominant bottleneck.
+  \item \textbf{Saturated nonlinear observations (\#57, Test~2):} Under a saturating 16D \texttt{SiLU}$\to$\texttt{tanh} encoder with zero raw $(\omega, v)$, open-loop \texttt{DualQuatSE3} beat GRU/Transformer $2\times$ at $1\times$--$4\times$ ($57.2^\circ/0.634$ vs.\ $122^\circ/0.95$) but drifted to $106.5^\circ/0.939$ by $16\times$ without loop-closure resets.
+  \item \textbf{Optimization vs.\ representation on $S_4$ (\#56):} Neither \texttt{Lie-Spin(3)} ($7.4\%$) nor $\Spin^c(3)$ ($4.7\%$) learned $S_4$ from random initialization despite $S_4$ embedding faithfully in $\SO(3)$; understanding why gradient descent struggles there remains open.
+  \item \textbf{Next steps:} Testing raw 200~Hz gravity-coupled EuRoC \texttt{imu0} streams, adding generic bilinear/MLP coupling controls to Table~\ref{tab:directed_coupling}, testing $\SL(2,\R)$ on stack-top/full-path recall tasks that a scalar counter cannot solve, and inviting independent external replication of \texttt{evidence/saryu\_euroc\_audit.py}.
+\end{itemize}
+
+\section{Conclusion}
+Saryu explores an alternative to forcing all cognition and control into a single homogeneous Euclidean latent state: factorizing state into geometrically specialized manifolds and coupling them explicitly only where physical dynamics require it. All code, unit tests, and raw logs---including retractions---are public at \url{https://github.com/varun29ankuS/Saryu-RNN}.
+
+% ======================================================================================
+\begin{thebibliography}{9}
+\bibitem{gu2024mamba} A.~Gu and T.~Dao. Mamba: Linear-time sequence modeling with selective state spaces. \emph{COLM}, 2024.
+\bibitem{yang2024deltanet} S.~Yang, B.~Wang, Y.~Zhang, Y.~Shen, and Y.~Kim. Parallelizing linear transformers with the delta rule over sequence length. \emph{NeurIPS}, 2024.
+\bibitem{siems2025deltaproduct} J.~Siems et al. DeltaProduct: Improving state-tracking in linear RNNs via Householder products. \emph{arXiv:2502.10297}, 2025.
+\bibitem{merrill2024illusion} W.~Merrill, J.~Petty, and A.~Sabharwal. The illusion of state in state-space models. \emph{ICML}, 2024.
+\bibitem{grazzi2024negative} R.~Grazzi et al. Unlocking state-tracking in linear RNNs through negative eigenvalues. \emph{arXiv:2411.12537}, 2024.
+\bibitem{patil2025him} S.~Patil et al. Hierarchical Mamba meets hyperbolic geometry: A new paradigm for structured language embeddings. \emph{arXiv:2505.18973}, 2025.
+\bibitem{zhang2025hmamba} Q.~Zhang, H.~Wen, W.~Yuan, et al. HMamba: Hyperbolic Mamba for sequential recommendation. \emph{arXiv:2505.09205}, 2025.
+\bibitem{patil2025survey} S.~Patil et al. Hyperbolic large language models: A survey. \emph{arXiv:2509.05757}, 2025.
+\bibitem{gtrmamba2025} GTR-Mamba: Geometry-to-tangent routing for hyperbolic state space models. \emph{arXiv:2510.22942}, 2025.
+\bibitem{patro2026rlpf} B.~N.~Patro and V.~S.~Agneeswaran. Riemannian--Lorentz fusion of vision transformers and state-space models. \emph{arXiv:2609.19384}, 2026.
+\end{thebibliography}
+
+\end{document}
