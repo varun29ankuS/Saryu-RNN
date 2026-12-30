@@ -556,3 +556,150 @@ class ContactGatedSE3Layer(nn.Module):
         qr_seq, qd_seq = dual_quat_scan_parallel(rr, rd, qr0, qd0)
         se3_feat = self.se3._readout(qr_seq, qd_seq)
         return self.proj(torch.cat([h_mode, se3_feat], dim=-1))
+
+
+def rot9_to_quat(R9: torch.Tensor) -> torch.Tensor:
+    """Exact 4-branch Shepperd extraction: flattened 3x3 SO(3) matrix [..., 9] -> unit quaternion [..., 4]."""
+    R = R9.reshape(-1, 3, 3)
+    q0 = torch.stack([
+        1 + R[:, 0, 0] + R[:, 1, 1] + R[:, 2, 2],
+        R[:, 2, 1] - R[:, 1, 2],
+        R[:, 0, 2] - R[:, 2, 0],
+        R[:, 1, 0] - R[:, 0, 1],
+    ], dim=-1)
+    q1 = torch.stack([
+        R[:, 2, 1] - R[:, 1, 2],
+        1 + R[:, 0, 0] - R[:, 1, 1] - R[:, 2, 2],
+        R[:, 0, 1] + R[:, 1, 0],
+        R[:, 0, 2] + R[:, 2, 0],
+    ], dim=-1)
+    q2 = torch.stack([
+        R[:, 0, 2] - R[:, 2, 0],
+        R[:, 0, 1] + R[:, 1, 0],
+        1 - R[:, 0, 0] + R[:, 1, 1] - R[:, 2, 2],
+        R[:, 1, 2] + R[:, 2, 1],
+    ], dim=-1)
+    q3 = torch.stack([
+        R[:, 1, 0] - R[:, 0, 1],
+        R[:, 0, 2] + R[:, 2, 0],
+        R[:, 1, 2] + R[:, 2, 1],
+        1 - R[:, 0, 0] - R[:, 1, 1] + R[:, 2, 2],
+    ], dim=-1)
+    qs = torch.stack([q0, q1, q2, q3], dim=1)
+    best = qs.norm(dim=-1).argmax(dim=-1)
+    q = qs[torch.arange(qs.shape[0], device=R9.device), best]
+    return F.normalize(q, dim=-1, eps=1e-6).view(*R9.shape[:-1], 4)
+
+
+class DirectGaugeDualQuatSE3(nn.Module):
+    """Direct-Gauge Dual-Quaternion SE(3) Integrator (eliminates small-angle scale ambiguity!).
+
+    Reads `(R(q_r), p(q_r, q_d))` directly on the exact unit-scale SE(3) manifold with NO
+    unconstrained linear readout rescaling, preventing `sin(c*theta)/c ~ theta` wrap-around
+    drift on real high-rate (20-200 Hz) drone/robot sensor trajectories.
+    """
+
+    def __init__(self, in_dim: int = 6):
+        super().__init__()
+        self.w_cal = nn.Linear(in_dim, 3)
+        self.v_cal = nn.Linear(in_dim, 3)
+        nn.init.normal_(self.w_cal.weight, std=0.1)
+        nn.init.zeros_(self.w_cal.bias)
+        nn.init.normal_(self.v_cal.weight, std=0.1)
+        nn.init.zeros_(self.v_cal.bias)
+
+    def init_state(self, batch_size: int, device=None, dtype=None) -> tuple[torch.Tensor, torch.Tensor]:
+        qr0 = torch.zeros(batch_size, 4, device=device, dtype=dtype)
+        qr0[:, 0] = 1.0
+        qd0 = torch.zeros(batch_size, 4, device=device, dtype=dtype)
+        return qr0, qd0
+
+    def step(
+        self, obs_t: torch.Tensor, state: tuple[torch.Tensor, torch.Tensor]
+    ) -> tuple[tuple[torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]]:
+        qr_prev, qd_prev = state
+        w = self.w_cal(obs_t)
+        v = self.v_cal(obs_t)
+        rr = lie_exp_rotor(w)
+        rd = 0.5 * quat_mul(rr, torch.cat([torch.zeros_like(v[..., :1]), v], dim=-1))
+        qr_next, qd_next = dual_quat_mul(qr_prev, qd_prev, rr, rd)
+        return dual_quat_to_pose(qr_next, qd_next), (qr_next, qd_next)
+
+    def forward(self, obs_seq: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        B = obs_seq.shape[0]
+        w = self.w_cal(obs_seq).unsqueeze(2)
+        v = self.v_cal(obs_seq).unsqueeze(2)
+        rr = lie_exp_rotor(w)
+        rd = 0.5 * quat_mul(rr, torch.cat([torch.zeros_like(v[..., :1]), v], dim=-1))
+        qr0, qd0 = self.init_state(B, obs_seq.device, obs_seq.dtype)
+        qr_seq, qd_seq = dual_quat_scan_parallel(rr, rd, qr0.unsqueeze(1), qd0.unsqueeze(1))
+        return dual_quat_to_pose(qr_seq[:, :, 0], qd_seq[:, :, 0])
+
+
+class DirectGaugeKalmanSE3(nn.Module):
+    """Direct-Gauge Neural EKF on SE(3) (158 params): exact unit-scale manifold readout +
+    per-step uncertainty P_t + innovation-gated Kalman outlier rejection.
+    """
+
+    def __init__(self, in_dim: int = 6):
+        super().__init__()
+        self.w_cal = nn.Linear(in_dim, 3)
+        self.v_cal = nn.Linear(in_dim, 3)
+        nn.init.normal_(self.w_cal.weight, std=0.1)
+        nn.init.zeros_(self.w_cal.bias)
+        nn.init.normal_(self.v_cal.weight, std=0.1)
+        nn.init.zeros_(self.v_cal.bias)
+        self.log_q_r = nn.Parameter(torch.tensor([-3.0]))
+        self.log_q_p = nn.Parameter(torch.tensor([-3.0]))
+        self.r_net = nn.Sequential(nn.Linear(4, 16), nn.SiLU(), nn.Linear(16, 2))
+        nn.init.zeros_(self.r_net[-1].bias)
+
+    def init_state(self, batch_size: int, device=None, dtype=None):
+        qr0 = torch.zeros(batch_size, 4, device=device, dtype=dtype)
+        qr0[:, 0] = 1.0
+        qd0 = torch.zeros(batch_size, 4, device=device, dtype=dtype)
+        pr0 = torch.full((batch_size, 1), 0.02, device=device, dtype=dtype)
+        pp0 = torch.full((batch_size, 1), 0.02, device=device, dtype=dtype)
+        return qr0, qd0, pr0, pp0
+
+    def step(self, obs_t: torch.Tensor, state, anc_t: torch.Tensor, mask_t: torch.Tensor):
+        qr, qd, pr, pp = state
+        w = self.w_cal(obs_t)
+        v = self.v_cal(obs_t)
+        rr = lie_exp_rotor(w)
+        rd = 0.5 * quat_mul(rr, torch.cat([torch.zeros_like(v[..., :1]), v], dim=-1))
+        qr, qd = dual_quat_mul(qr, qd, rr, rd)
+        pr = pr + F.softplus(self.log_q_r).view(1, 1)
+        pp = pp + F.softplus(self.log_q_p).view(1, 1)
+
+        m = mask_t.view(-1, 1)
+        q_obs = rot9_to_quat(anc_t[..., :9])
+        p_obs = anc_t[..., 9:]
+        dot = (qr * q_obs).sum(dim=-1, keepdim=True)
+        q_obs_a = torch.where(dot < 0, -q_obs, q_obs)
+        p_pred = 2.0 * quat_mul(qd, quat_conj(qr))[..., 1:]
+
+        innov_r = 1.0 - dot.abs().clamp(0.0, 1.0)
+        innov_p = (p_obs - p_pred).norm(dim=-1, keepdim=True)
+        r_raw = self.r_net(torch.cat([innov_r, innov_p, pr.clamp_max(5.0), pp.clamp_max(5.0)], dim=-1))
+        R_r = F.softplus(r_raw[..., 0:1]) + 1e-4
+        R_p = F.softplus(r_raw[..., 1:2]) + 1e-4
+
+        Kr = (pr / (pr + R_r)) * m
+        Kp = (pp / (pp + R_p)) * m
+        qr = F.normalize((1.0 - Kr) * qr + Kr * q_obs_a, dim=-1, eps=1e-6)
+        p_fused = (1.0 - Kp) * p_pred + Kp * p_obs
+        qr, qd = pose_to_dual_quat(qr, p_fused)
+        return dual_quat_to_pose(qr, qd), (qr, qd, (1.0 - Kr) * pr, (1.0 - Kp) * pp)
+
+    def forward(
+        self, obs_seq: torch.Tensor, anc_seq: torch.Tensor, mask_seq: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        B, T, _ = obs_seq.shape
+        st = self.init_state(B, obs_seq.device, obs_seq.dtype)
+        Rs_out, ps_out = [], []
+        for t in range(T):
+            (R9, p3), st = self.step(obs_seq[:, t], st, anc_seq[:, t], mask_seq[:, t])
+            Rs_out.append(R9)
+            ps_out.append(p3)
+        return torch.stack(Rs_out, dim=1), torch.stack(ps_out, dim=1)

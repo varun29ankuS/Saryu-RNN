@@ -1,0 +1,33 @@
+# Produced by:
+#   1. python -u scratch/bench_euroc_real_drone_cpu.py (baselines + unconstrained SE(3), 3 seeds, CPU)
+#   2. python -u scratch/probe_euroc_scale_fix_cpu.py (Direct-Gauge SE(3) & Direct-Gauge Kalman-EKF SE(3), 3 seeds, CPU)
+# Dataset: Real ETH Zurich EuRoC MAV (20 Hz downsampled from 200 Hz, real time-varying ADIS16448 gyro bias)
+#   Train (7 flights, 18,357 frames):  MH_01_easy, MH_02_easy, MH_03_medium, V1_01_easy, V1_02_medium, V2_01_easy, V2_02_medium
+#   Unseen Test (4 DIFFICULT flights, 8,585 frames): MH_04_difficult, MH_05_difficult, V1_03_difficult, V2_03_difficult
+
+=== PART 1: REAL EuRoC MAV Open-Loop Dead-Reckoning (Unseen Difficult Flights, deg / RMSE m, 3 seeds) ===
+Model (trained 0.8s T=16)          | Params |    0.8s (1x) |    3.2s (4x) |    6.4s (8x) |  12.8s (16x)
+------------------------------------------------------------------------------------------------------
+GRU                                |  7.0k  |   7.4°/0.15m |  28.2°/1.57m |  43.9°/3.54m |  74.6°/6.59m
+2L Causal Transformer              | 17.8k  |   9.2°/0.35m |  34.4°/2.24m |  47.5°/4.06m |  77.8°/6.71m
+Cayley SO(4) Orth-RNN              |  2.0k  |   6.9°/0.17m |  44.0°/2.46m |  64.7°/4.59m |  82.6°/7.06m
+Dual-Quat SE(3) (unconstrained)    |  3.0k  |   6.0°/0.15m |  49.4°/1.79m |  64.4°/3.47m |  93.3°/6.44m
+Direct-Gauge Dual-Quat SE(3)       |    42  |   5.8°/0.12m |  14.9°/0.49m |  24.6°/1.09m |  41.8°/2.84m
+
+=== PART 2: REAL EuRoC MAV Closed-Loop VIO (Variable Blackouts + 30% Outlier Fixes, deg / RMSE m, 3 seeds) ===
+Model (trained 1.6s T=32)          | Params |   1.6s (T=32) |  6.4s (T=128) | 12.8s (T=256)
+--------------------------------------------------------------------------------------------
+GRU (+ outlier fixes)              |  7.4k  |    9.1°/0.32m |   37.4°/3.10m |   60.0°/6.20m
+2L Transformer (+ outliers)        | 18.2k  |   11.1°/0.54m |   42.5°/3.49m |   68.4°/6.81m
+Fixed-Gain ClosedLoop SE(3)        |  4.3k  |    9.7°/0.33m |   35.8°/2.63m |   55.1°/5.48m
+Kalman Neural-EKF SE(3) (unconst.) |  4.4k  |    9.1°/0.28m |   38.7°/2.24m |   60.0°/4.88m
+Direct-Gauge Kalman-EKF SE(3)      |   158  |    5.6°/0.15m |    8.6°/0.46m |    9.0°/0.54m
+
+# Key Finding (Small-Angle Scale Ambiguity):
+#   On real 20 Hz drone flights, 0.8s windows only rotate ~15 deg. An unconstrained linear readout
+#   (`out_proj + dec_r`) lets `w_proj` learn wrong angular scale c != 1 (sin(c*th)/c ~ th), beating
+#   baselines at 1x (6.0 deg) then wrapping catastrophically at 4x-16x (49.4 -> 93.3 deg).
+#   Direct-Gauge readout directly on the unit-scale SE(3) manifold eliminates the ambiguity:
+#   - Open-Loop (42 params, 424x smaller than Transformer): 41.8 deg / 2.84m at 12.8s (vs 77.8 deg / 6.71m).
+#   - Closed-Loop Kalman VIO (158 params, 115x smaller than Transformer): 9.0 deg / 0.54m at 12.8s under
+#     30% unlabeled ~90 deg / 2.0m outlier fixes (12.6x lower RMSE than Transformer 6.81m, 11.5x lower than GRU 6.20m).

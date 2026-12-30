@@ -13,6 +13,8 @@ import torch.nn.functional as F
 from robotics.saryu_jepa.spinor_se3 import (
     ClosedLoopDualQuatSE3Layer,
     ContactGatedSE3Layer,
+    DirectGaugeDualQuatSE3,
+    DirectGaugeKalmanSE3,
     DualQuatSE3Layer,
     KalmanDualQuatSE3Layer,
     LieSpin3Layer,
@@ -157,3 +159,27 @@ def test_contact_gated_se3_forward_step_parity_and_grads():
     assert layer.hh.out_proj.weight.grad.abs().sum().item() > 0
     assert layer.gate_net[0].weight.grad.abs().sum().item() > 0
     assert layer.se3.w_proj.weight.grad.abs().sum().item() > 0
+
+
+def test_direct_gauge_se3_and_kalman_parity():
+    torch.manual_seed(7)
+    m = DirectGaugeDualQuatSE3(in_dim=6).eval()
+    x = torch.randn(2, 64, 6) * 0.1
+    with torch.no_grad():
+        R_par, p_par = m(x)
+        st = m.init_state(2)
+        Rs, ps = [], []
+        for t in range(64):
+            (rt, pt), st = m.step(x[:, t], st)
+            Rs.append(rt); ps.append(pt)
+        assert (R_par - torch.stack(Rs, dim=1)).abs().max().item() < 1e-5
+        assert (p_par - torch.stack(ps, dim=1)).abs().max().item() < 1e-5
+
+    mk = DirectGaugeKalmanSE3(in_dim=6)
+    anc = torch.zeros(2, 16, 12)
+    anc[..., 0] = 1.0; anc[..., 4] = 1.0; anc[..., 8] = 1.0
+    mask = torch.zeros(2, 16); mask[:, 7::8] = 1.0
+    R_k, p_k = mk(x[:, :16], anc, mask)
+    (R_k.pow(2).mean() + p_k.pow(2).mean()).backward()
+    assert mk.w_cal.weight.grad.abs().sum().item() > 0
+    assert mk.r_net[0].weight.grad.abs().sum().item() > 0

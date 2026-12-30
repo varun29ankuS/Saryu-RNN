@@ -33,6 +33,7 @@ Standard attention grows its KV cache linearly with context length $T$; standard
 | **Robotics (`LIBERO-10`, Long)** | **`88.5% ± 2.5%`** (2 seeds: `91%`/`86%`, `177/200` rollouts) | `37.5M` trainable · **1× T4** · `37.8 Hz` | [`saryu_s8_tristream_libero10.txt`](evidence/results/saryu_s8_tristream_libero10.txt) |
 | **Robotics (`LIBERO-Spatial`)** | **`91.0%`** (`91/100` rollouts, 9/10 tasks ≥ `90%`) | `37.5M` trainable · **1× T4** · `39.4 Hz` | [`saryu_s8_tristream_libero10.txt`](evidence/results/saryu_s8_tristream_libero10.txt) |
 | **Ultra-Compact Robotics (`Saryu-Turbo`)** | **`61.0%`** on `LIBERO-10` (beats 7B OpenVLA `53.7%` & 93M Octo `51.1%`) | **`4.90M`** trainable · **1.98h** train · **`83.9 Hz`** | [`saryu_s8_tristream_libero10.txt`](evidence/results/saryu_s8_tristream_libero10.txt) |
+| **Real-Hardware Drone VIO (`EuRoC MAV`)** | **`9.0°` / `0.54 m` RMSE** at `12.8s` (`16×`) under 30% outlier fixes (`12.6×` better than Transformer `6.81m`, `11.5×` better than GRU `6.20m`) | **`158` params** · CPU · `O(1)` memory | [`saryu_euroc_real_drone_verify.txt`](evidence/results/saryu_euroc_real_drone_verify.txt) |
 | **Non-Abelian + Continuous + Recall** | **`99.6–100.0%`** ($S_3$/$S_4$ + facts + impulses; `16×` length extrap.) | `22k–33k` params · CPU (`~4,260 Hz`) | [`tristream_verify.txt`](evidence/results/tristream_verify.txt) · [`nested3_tristream.txt`](evidence/results/nested3_tristream.txt) |
 | **Language (`enwik8`) & Theory** | GRU-quality loss with **`3.7×` faster** parallel scan at ctx 2048; quantised subgroup failure theorem | `5M–25M` params · 1× T4 | [Paper A](paper/main.pdf) · [Paper B](paper/paperB.pdf) |
 
@@ -84,7 +85,7 @@ Synthetic CPU benchmarks (`22k–33k` params) isolate *why* separating update ge
 
 ## Falsification Discipline
 
-Every substantive claim—**61 so far**, including retractions, dead ends (`Tensor3D`, `MultiTimescale3D`, `Stage-7 ResNet-34`, parameter-squeezed `Tri-Stream` on LIBERO, `RLS-Matrix2D`, frozen `SigLIP 2` ViT vision, `Spin^c(3)` on $S_4$, `ContactGatedSE3` residual on frozen-vision `Saryu-Fast`), and what caught each one—is logged publicly in **[`evidence/CLAIMS.md`](evidence/CLAIMS.md)**.
+Every substantive claim—**62 so far**, including retractions, dead ends (`Tensor3D`, `MultiTimescale3D`, `Stage-7 ResNet-34`, parameter-squeezed `Tri-Stream` on LIBERO, `RLS-Matrix2D`, frozen `SigLIP 2` ViT vision, `Spin^c(3)` on $S_4$, `ContactGatedSE3` residual on frozen-vision `Saryu-Fast`), and what caught each one—is logged publicly in **[`evidence/CLAIMS.md`](evidence/CLAIMS.md)**.
 
 ---
 
@@ -105,7 +106,7 @@ python scripts/talk.py "The history of India begins with "      # 5M LM checkpoi
 saryu/model.py                 exact chunk-parallel Householder (chunkwise) & delta-rule (_recall_chunk) kernels
 robotics/saryu_jepa/           SaryuE2EFlowJEPA, Matrix2D / Full-Tri-Stream / Nested memories, LIBERO trainer
 tests/                         kernel exactness, train==step parity (<1e-4), history-cadence parity tests
-evidence/                      falsifiable CPU/GPU scripts, raw logs (evidence/results/), and CLAIMS.md (61 entries)
+evidence/                      falsifiable CPU/GPU scripts, raw logs (evidence/results/), and CLAIMS.md (62 entries)
 paper/                         Paper A (main.pdf) & Paper B (paperB.pdf)
 ```
 
