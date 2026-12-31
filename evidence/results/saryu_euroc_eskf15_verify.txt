@@ -1,0 +1,35 @@
+[PASS] 15x15 ESKF Jacobian finite-diff self-test: max_err = 3.25e-06 (<1e-5)
+Loaded 6 clean train flights (V1_01_easy excluded) & 4 difficult test flights.
+Train-only tuned 15-state ESKF noise: sig_g=0.002, sig_a=0.16 (train-val Pos RMSE=0.458m)
+
+=== #73: VERIFIED 15-STATE ERROR-STATE EKF ON RAW 200 Hz EUROC (3 seeds x 4 Difficult Flights = 12 runs/cell) ===
+
+--- 1. 2.0s fixes, Clean 0%, 5s gap ---
+Estimator                          | Mean RMSE |  Median |   Worst | Fail>5m |    Rot |   Out/In Gap | Rec<0.5m |   NIS
+--------------------------------------------------------------------------------------------------------------------
+No-IMU Constant-Velocity           |     1.28m |   1.30m |   1.61m |  0/12   | 18.32° |  0.74/ 2.83m |   66.7%  |   ---
+Classical 6p + 15-State ESKF       |     0.45m |   0.45m |   0.59m |  0/12   |  1.24° |  0.25/ 1.00m |  100.0%  |  3.57
+Learned 42p + 15-State ESKF        |     0.44m |   0.42m |   0.64m |  0/12   |  1.33° |  0.25/ 0.93m |  100.0%  |  3.61
+
+--- 2. 5.0s fixes, Clean 0%, 10s gap ---
+Estimator                          | Mean RMSE |  Median |   Worst | Fail>5m |    Rot |   Out/In Gap | Rec<0.5m |   NIS
+--------------------------------------------------------------------------------------------------------------------
+No-IMU Constant-Velocity           |     2.96m |   3.14m |   4.31m |  0/12   | 33.79° |  1.72/ 5.58m |    0.0%  |   ---
+Classical 6p + 15-State ESKF       |     4.42m |   4.33m |   5.68m |  3/12   |  1.82° |  1.48/ 8.35m |    0.0%  |  3.68
+Learned 42p + 15-State ESKF        |     4.77m |   4.75m |   6.77m |  5/12   |  1.97° |  1.54/ 8.77m |    8.3%  |  3.77
+
+--- 3. 2.0s fixes, 30% Outliers, 5s gap ---
+Estimator                          | Mean RMSE |  Median |   Worst | Fail>5m |    Rot |   Out/In Gap | Rec<0.5m |   NIS
+--------------------------------------------------------------------------------------------------------------------
+No-IMU Constant-Velocity           |     2.81m |   2.74m |   3.38m |  0/12   | 49.51° |  1.93/ 3.11m |   50.0%  |   ---
+Classical 6p + 15-State ESKF       |     1.99m |   1.42m |   5.31m |  1/12   |  1.65° |  0.94/ 1.12m |   83.3%  |  3.80
+Learned 42p + 15-State ESKF        |     2.03m |   1.25m |   5.98m |  1/12   |  1.75° |  0.95/ 1.02m |   83.3%  |  3.86
+
+--- 4. Shifted Bias (+0.05/+0.30), 2.0s Clean, 5s gap ---
+Estimator                          | Mean RMSE |  Median |   Worst | Fail>5m |    Rot |   Out/In Gap | Rec<0.5m |   NIS
+--------------------------------------------------------------------------------------------------------------------
+No-IMU Constant-Velocity           |     1.28m |   1.30m |   1.61m |  0/12   | 18.32° |  0.74/ 2.83m |   66.7%  |   ---
+Classical 6p + 15-State ESKF       |     0.48m |   0.45m |   0.64m |  0/12   |  1.39° |  0.26/ 1.00m |  100.0%  |  3.68
+Learned 42p + 15-State ESKF        |     0.47m |   0.45m |   0.66m |  0/12   |  1.48° |  0.26/ 0.92m |  100.0%  |  3.72
+
+Done in 243.3s on laptop CPU (all 15x15 covariances strictly SPD!).
