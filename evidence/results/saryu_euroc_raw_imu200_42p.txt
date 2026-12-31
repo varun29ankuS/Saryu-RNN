@@ -1,0 +1,16 @@
+=== #70A: 42-PARAM DirectGaugeSE23 ON RAW 200 Hz EUROC IMU (3 seeds, zero warm-start!) ===
+Trained 3 seeds of 42-param DirectGaugeSE23 in 56.4s (18.8s/seed) on laptop CPU!
+
+Model (Open-Loop Raw 200 Hz)       |  Params |     1.0s (T=200) |     2.0s (T=400) |    5.0s (T=1000)
+------------------------------------------------------------------------------------------------------
+Classical Bias-Calib SE_2(3)       |       6 |   0.25° /  0.07m |   0.42° /  0.21m |   0.84° /  1.21m
+DirectGaugeSE23 (42p, 3 seeds)     |      42 |   0.32° /  0.07m |   0.46° /  0.22m |   0.85° /  1.27m
+Closed-loop 10.0s (T=2000, 2Hz fixes): Clean 0% =  4.08° /  0.07m | Corrupted 30% =  4.80° /  0.73m
+
+=== #70B: UNKNOWN CROOKED 3D MOUNT + +-8% SKEW ON RAW 200 Hz HARDWARE IMU (0-init!) ===
+Model (Crooked Raw 200 Hz)         |  Params |     1.0s (T=200) |     2.0s (T=400) |    5.0s (T=1000)
+------------------------------------------------------------------------------------------------------
+Uncalibrated Crooked Raw SE_2(3)   |       0 |  30.31° / 12.59m |  48.51° / 50.36m | 81.84° / 313.04m
+DirectGaugeSE23 (42p, random init) |      42 |   1.61° /  0.08m |   2.98° /  0.32m |   6.39° /  5.48m
+
+Done in 86.5s on laptop CPU.

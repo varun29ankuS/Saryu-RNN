@@ -1,0 +1,24 @@
+Training 177-param DirectGaugeKalmanSE23 end-to-end on 2.0s raw 200Hz windows (160 steps)...
+Trained 177-param DirectGaugeKalmanSE23 in 184.6s on laptop CPU!
+
+=== #71A/B: FULL-FLIGHT CONTINUOUS 100s+ ATE (15k-22k raw 200Hz steps + 5s TOTAL CAMERA BLACKOUT!) ===
+
+--- CLEAN 0% + 5s BLACKOUT ---
+Estimator                              |   MH_04 (95s) |  MH_05 (108s) |  V1_03 (100s) |  V2_03 (110s) |      MEAN ATE
+----------------------------------------------------------------------------------------------------------------------
+Classical Bias SE_2(3) EKF (6p+gate)   |   2.73°/0.33m |   2.58°/0.39m |   2.62°/0.32m |   2.39°/0.17m |   2.58°/0.31m
+DirectGaugeSE23 (42p) + Classical EKF  |   2.74°/0.33m |   2.58°/0.40m |   2.65°/0.33m |   2.41°/0.19m |   2.59°/0.31m
+DirectGaugeKalmanSE23 (177p, learned)  | 28.56°/3336.75m | 32.95°/4950.15m | 11.67°/767.38m | 14.74°/1982.02m | 21.98°/2759.07m
+
+--- CORRUPTED 30% OUTLIERS + 5s BLACKOUT ---
+Estimator                              |   MH_04 (95s) |  MH_05 (108s) |  V1_03 (100s) |  V2_03 (110s) |      MEAN ATE
+----------------------------------------------------------------------------------------------------------------------
+Classical Bias SE_2(3) EKF (6p+gate)   |   2.82°/0.70m |   2.74°/0.55m |   2.82°/0.65m |   2.50°/0.33m |   2.72°/0.56m
+DirectGaugeSE23 (42p) + Classical EKF  |   2.83°/0.70m |   2.75°/0.56m |   2.85°/0.65m |   2.52°/0.33m |   2.74°/0.56m
+DirectGaugeKalmanSE23 (177p, learned)  | 31.17°/3887.58m | 35.56°/5564.06m | 15.22°/1445.85m | 17.90°/2873.36m | 24.96°/3442.71m
+
+=== #71C: UNSEEN-DRONE / THERMAL BIAS SHIFT (+0.05 rad/s gyro, +0.30 m/s^2 accel, 30% outliers + 5s blackout!) ===
+  Static 177p DirectGaugeKalmanSE23 (no bias adapt)      -> Full-Flight Mean ATE: 108.87° / 12899.67m
+  Adaptive 177p DirectGaugeKalmanSE23 (+online bias)     -> Full-Flight Mean ATE: 96.84° / 11877.32m
+
+Done in 606.8s on laptop CPU.
