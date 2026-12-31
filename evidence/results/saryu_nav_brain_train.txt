@@ -1,0 +1,10 @@
+=== #74 SARYU-NAVBRAIN (~3.5k params, BC + DAgger) ON CLOSED-LOOP 3D OCCLUDED DOCKING (3 seeds) ===
+Agent (BC + DAgger)          |  Params |  1x (T=24) Succ/Dist |  3x (T=64) Succ/Dist | Train s
+------------------------------------------------------------------------------------------------
+Oracle Classical Ceiling     |     --- |   98.4% /  0.01m     |  100.0% /  0.00m     |     ---
+Matched GRU (2L)             |  81,455 |    0.0% /  3.24m     |    0.3% /  3.68m     |   64.5s
+Matched 2L Transformer       |  70,031 |    0.9% /  2.17m     |    0.1% /  5.37m     |   70.9s
+Saryu-NavBrain (~3.5k)       |   4,282 |   56.1% /  0.88m     |   54.0% /  1.15m     |  203.4s
+
+Saved scratch\checkpoints\saryu_nav_brain.pt (4,282 params) | Single-robot CPU control rate: 542 Hz
+Done in 1016.7s on laptop CPU.
