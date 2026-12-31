@@ -249,15 +249,26 @@ def train_manip(kind: str, cay: torch.Tensor, sensor: CrookedSensor, seed: int):
     torch.manual_seed(seed)
     model = build_manip_model(kind)
     n_params = sum(p.numel() for p in model.parameters())
-    opt = torch.optim.AdamW(model.parameters(), lr=4e-3 if kind != "tf2" else 2.5e-3, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=900)
+    # Stage 0 (for Saryu): 250-step EKF pose warm-up so DirectGaugeKalmanSE3 locks calibration before motor!
+    if kind == "saryu":
+        opt_ekf = torch.optim.AdamW(model.ekf.parameters(), lr=1e-2)
+        for _ in range(250):
+            imu, anc, mask, _, _, _, _, _, _, R_gt, p_gt = make_manip_episodes(64, 9, 12, cay, sensor)
+            R_p, p_p = model.ekf(imu, anc, mask)
+            loss_e = F.mse_loss(R_p, R_gt) + F.mse_loss(p_p, p_gt)
+            opt_ekf.zero_grad(); loss_e.backward(); torch.nn.utils.clip_grad_norm_(model.ekf.parameters(), 2.0); opt_ekf.step()
 
-    for step in range(1, 901):
-        if step <= 550:
+    opt = torch.optim.AdamW(model.parameters(), lr=4e-3 if kind != "tf2" else 2.5e-3, weight_decay=1e-4)
+    total_steps = 1100
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps)
+
+    for step in range(1, total_steps + 1):
+        if step <= 600:
             imu, anc, mask, wf, key, obj, af, ev, act_gt, R_gt, p_gt = make_manip_episodes(64, 9, 12, cay, sensor)
         else:
+            beta = 0.30 * (1.0 - (step - 600) / 500.0)
             model.eval()
-            imu, anc, mask, wf, key, obj, af, ev, act_gt, R_gt, p_gt = rollout_manip(model, kind, 48, 9, 12, cay, sensor, beta_expert=0.20, collect=True)
+            imu, anc, mask, wf, key, obj, af, ev, act_gt, R_gt, p_gt = rollout_manip(model, kind, 48, 9, 12, cay, sensor, beta_expert=beta, collect=True)
             model.train()
 
         if kind == "saryu":
@@ -271,7 +282,7 @@ def train_manip(kind: str, cay: torch.Tensor, sensor: CrookedSensor, seed: int):
 
         act_loss = ((act_p - act_gt).pow(2) * af).sum() / af.sum().clamp_min(1.0)
         pose_loss = F.mse_loss(R_p, R_gt) + F.mse_loss(p_p, p_gt)
-        loss = 4.0 * act_loss + pose_loss
+        loss = 5.0 * act_loss + 2.0 * pose_loss
         opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0); opt.step(); sched.step()
 
     model.eval()
@@ -295,8 +306,11 @@ def main():
     print("-" * 100, flush=True)
     print(f"{'Oracle 6-DoF Classical':<28s} | {'---':>7s} | {o1[0]:5.1f}% / {o1[1]:4.1f}° / {o1[2]:4.2f}m | {o3[0]:5.1f}% / {o3[1]:4.1f}° / {o3[2]:4.2f}m | {'---':>7s}", flush=True)
 
+    run_list = (("saryu", "Saryu-ManipBrain (~8k)"),) if "--saryu-only" in sys.argv else (
+        ("gru", "Matched GRU (2L)"), ("tf2", "Matched 2L Transformer"), ("saryu", "Saryu-ManipBrain (~8k)")
+    )
     best_saryu = None
-    for k, lbl in (("gru", "Matched GRU (2L)"), ("tf2", "Matched 2L Transformer"), ("saryu", "Saryu-ManipBrain (~7.5k)")):
+    for k, lbl in run_list:
         t_k = time.time()
         rs = [train_manip(k, cay, sensor, s) for s in seeds]
         dt_s = (time.time() - t_k) / len(seeds)

@@ -32,7 +32,19 @@ from robotics.saryu_jepa.spinor_se3 import (
     DirectGaugeKalmanSE3,
     dual_quat_to_pose,
     pose_to_dual_quat,
+    rot9_to_quat,
 )
+
+
+def _rot9_to_axis_angle(R9: torch.Tensor) -> torch.Tensor:
+    """Exact geodesic log(R) in R^3 (radians) from flattened 3x3 rotation matrix."""
+    q = rot9_to_quat(R9)
+    q = torch.where(q[..., :1] < 0, -q, q)
+    v = q[..., 1:]
+    nv = v.norm(dim=-1, keepdim=True)
+    ang = 2.0 * torch.atan2(nv, q[..., :1].clamp(-1.0, 1.0))
+    scale = torch.where(nv > 1e-6, ang / nv.clamp_min(1e-6), torch.full_like(nv, 2.0))
+    return v * scale
 
 
 @dataclass
@@ -82,13 +94,16 @@ class SaryuRoboticsBrain(nn.Module):
         self.hh = PureHouseholderTransportLayer(in_dim=d_hh, mem_dim=d_hh, n_heads=n_hh_heads, n_refl=2)
 
         # 3. Object-Centric Matrix2D memory storing world-frame object poses (d_k x obj_pose_dim)
-        self.k_proj = nn.Linear(1 + n_objects, d_k)
-        self.q_proj = nn.Linear(1 + n_objects, d_k)
+        # Shared orthogonal-init key/query projection eliminates key-query misalignment & cross-talk!
+        self.key_proj = nn.Linear(n_objects, d_k, bias=False)
+        nn.init.orthogonal_(self.key_proj.weight)
         self.b_proj = nn.Linear(1 + n_objects, 1)
+        nn.init.constant_(self.b_proj.bias, 2.5)  # start near strong write (sigmoid(2.5) ~ 0.92)
 
-        # 4. Compact residual motor policy (~40k-60k params)
-        # Input: [rel_obj_pose(obj_pose_dim), rel_dist_norm(1), h_mode(d_hh), active_flag(1), extra_proprio]
-        m_in = obj_pose_dim + 1 + d_hh + 1 + extra_proprio_dim
+        # 4. Compact residual motor policy
+        # For obj_pose_dim==12, also expose exact 3D Lie-algebra orientation error log(R_rel)
+        lie_extra = 3 if obj_pose_dim == 12 else 0
+        m_in = obj_pose_dim + lie_extra + 1 + d_hh + 1 + extra_proprio_dim
         self.m_in_proj = nn.Linear(m_in, motor_hidden)
         self.m_blk1 = nn.Sequential(
             nn.LayerNorm(motor_hidden),
@@ -136,9 +151,13 @@ class SaryuRoboticsBrain(nn.Module):
         active_flag: torch.Tensor,
         extra_proprio: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        p_rel = rel_pose if self.obj_pose_dim == 3 else rel_pose[..., 9:12]
-        dist = p_rel.norm(dim=-1, keepdim=True)
-        parts = [rel_pose, dist, h_mode, active_flag]
+        if self.obj_pose_dim == 3:
+            p_rel = rel_pose
+            parts = [rel_pose, p_rel.norm(dim=-1, keepdim=True), h_mode, active_flag]
+        else:
+            p_rel = rel_pose[..., 9:12]
+            w_err = _rot9_to_axis_angle(rel_pose[..., :9])
+            parts = [rel_pose, w_err, p_rel.norm(dim=-1, keepdim=True), h_mode, active_flag]
         if self.extra_proprio_dim > 0:
             if extra_proprio is None:
                 extra_proprio = torch.zeros(*rel_pose.shape[:-1], self.extra_proprio_dim, device=rel_pose.device, dtype=rel_pose.dtype)
@@ -174,8 +193,8 @@ class SaryuRoboticsBrain(nn.Module):
 
         # 3. Object-centric world-frame lift -> Matrix2D write/read -> ego-frame readout
         val_w = self._lift_to_world(R_est, p_est, obj_loc)  # [B, T, obj_pose_dim]
-        k = F.normalize(self.k_proj(torch.cat([write_flag, key_oh], dim=-1)), dim=-1, eps=1e-6)
-        q = F.normalize(self.q_proj(torch.cat([active_flag, key_oh], dim=-1)), dim=-1, eps=1e-6)
+        kq = F.normalize(self.key_proj(key_oh), dim=-1, eps=1e-6)
+        k, q = kq, kq
         beta = torch.sigmoid(self.b_proj(torch.cat([write_flag, key_oh], dim=-1))) * write_flag
 
         S = torch.zeros(B, self.d_k, self.obj_pose_dim, device=imu_seq.device, dtype=imu_seq.dtype)
@@ -222,8 +241,8 @@ class SaryuRoboticsBrain(nn.Module):
 
         # 3. Single-step Object-Centric Matrix2D
         val_w = self._lift_to_world(R_est, p_est, obj_loc_t)
-        k = F.normalize(self.k_proj(torch.cat([write_flag_t, key_oh_t], dim=-1)), dim=-1, eps=1e-6)
-        q = F.normalize(self.q_proj(torch.cat([active_flag_t, key_oh_t], dim=-1)), dim=-1, eps=1e-6)
+        kq = F.normalize(self.key_proj(key_oh_t), dim=-1, eps=1e-6)
+        k, q = kq, kq
         bt = (torch.sigmoid(self.b_proj(torch.cat([write_flag_t, key_oh_t], dim=-1))) * write_flag_t).unsqueeze(-1)
         kS = torch.bmm(k.unsqueeze(1), state.mat2d_S)
         S_new = state.mat2d_S + bt * torch.bmm(k.unsqueeze(2), val_w.unsqueeze(1) - kS)

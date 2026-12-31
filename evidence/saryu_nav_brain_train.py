@@ -241,20 +241,92 @@ def build_model(kind: str):
     })
 
 
+def make_nav_episodes_aligned(B: int, T_wander: int, T_dock: int, cay: torch.Tensor, sensor: CrookedSensor):
+    """Exact 1-step-aligned expert episodes for NavBrain (v_label computed AFTER moving at t,
+    matching closed-loop rollout & eval_closed_loop_nav 100%!).
+    """
+    T = 3 + T_wander + T_dock
+    R = torch.eye(3).unsqueeze(0).expand(B, 3, 3).clone()
+    p = torch.zeros(B, 3)
+    mode = torch.zeros(B, dtype=torch.long)
+    targets_w = torch.randn(B, 3, 3) * 1.4
+    goal_k = torch.randint(0, 3, (B,))
+    goal_w = targets_w[torch.arange(B), goal_k]
+
+    obs_l, anc_l, mask_l, ext_l, act_l, R_l, p_l = [], [], [], [], [], [], []
+    for t in range(T):
+        u = torch.rand(B)
+        ev = torch.zeros(B, dtype=torch.long)
+        ev[u > 0.72] = 1
+        ev[u > 0.86] = 2
+        mode = cay[mode, ev]
+        gain = MODE_GAIN[mode].unsqueeze(-1)
+
+        if t < 3 + T_wander:
+            w_cmd = torch.randn(B, 3) * 0.25
+            v_cmd = torch.randn(B, 3) * 0.25
+        else:
+            w_cmd = torch.randn(B, 3) * 0.10
+            p_rel = torch.bmm(R.transpose(-1, -2), (goal_w - p).unsqueeze(-1)).squeeze(-1)
+            v_cmd = (0.65 * p_rel / gain).clamp(-0.65, 0.65)
+
+        v_eff = v_cmd * gain
+        R = torch.bmm(R, axis_angle_to_rotmat(w_cmd))
+        p = p + torch.bmm(R, v_eff.unsqueeze(-1)).squeeze(-1)
+        imu_t = sensor.observe(w_cmd, v_eff)
+
+        m_t = ((t > 0) and (t % 8 == 0)) * (torch.rand(B) > 0.20).float()
+        R_fix = torch.bmm(R, axis_angle_to_rotmat(torch.randn(B, 3) * 0.05))
+        p_fix = p + torch.randn_like(p) * 0.05
+        out = (torch.rand(B, 1) < 0.30).float() * m_t.unsqueeze(-1)
+        R_mix = torch.where(out.unsqueeze(-1) > 0.5, torch.bmm(R, axis_angle_to_rotmat(torch.randn(B, 3) * 1.8)), R_fix).reshape(B, 9)
+        p_mix = torch.where(out > 0.5, p + torch.randn_like(p) * 2.0, p_fix)
+        anc_t = torch.cat([R_mix, p_mix], dim=-1) * m_t.unsqueeze(-1)
+
+        ext = torch.zeros(B, 11)
+        if t < 3:
+            ext[:, 0] = 1.0
+            ext[:, 1 + t] = 1.0
+            ext[:, 4:7] = torch.bmm(R.transpose(-1, -2), (targets_w[:, t] - p).unsqueeze(-1)).squeeze(-1)
+        if t >= 3 + T_wander - 1:
+            ext[:, 7] = 1.0
+            ext[torch.arange(B), 1 + goal_k] = 1.0
+        ext[:, 8:11] = F.one_hot(ev, 3).float()
+
+        # Next-step expert velocity AT CURRENT STATE (aligned with closed-loop step!)
+        p_rel_now = torch.bmm(R.transpose(-1, -2), (goal_w - p).unsqueeze(-1)).squeeze(-1)
+        v_label = (0.65 * p_rel_now / gain).clamp(-0.65, 0.65) if t >= 3 + T_wander - 1 else v_cmd
+
+        obs_l.append(imu_t); anc_l.append(anc_t); mask_l.append(m_t); ext_l.append(ext)
+        act_l.append(v_label); R_l.append(R.reshape(B, 9)); p_l.append(p)
+    return tuple(torch.stack(x, dim=1) for x in (obs_l, anc_l, mask_l, ext_l, act_l, R_l, p_l))
+
+
 def train_nav(kind: str, cay: torch.Tensor, sensor: CrookedSensor, seed: int):
     torch.manual_seed(seed)
     model = build_model(kind)
     n_params = sum(p.numel() for p in model.parameters())
-    opt = torch.optim.AdamW(model.parameters(), lr=4e-3 if kind != "tf2" else 2.5e-3, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=900)
+    # Stage 0 (for Saryu): 250-step EKF pose warm-up so DirectGaugeKalmanSE3 locks calibration before motor!
+    if kind == "saryu":
+        opt_ekf = torch.optim.AdamW(model.ekf.parameters(), lr=1e-2)
+        for _ in range(250):
+            obs, anc, mask, _, _, R_gt, p_gt = make_nav_episodes_aligned(64, 9, 12, cay, sensor)
+            R_p, p_p = model.ekf(obs, anc, mask)
+            loss_e = F.mse_loss(R_p, R_gt) + F.mse_loss(p_p, p_gt)
+            opt_ekf.zero_grad(); loss_e.backward(); torch.nn.utils.clip_grad_norm_(model.ekf.parameters(), 2.0); opt_ekf.step()
 
-    # Stage 1: 550 steps expert BC; Stage 2: 350 steps on-policy DAgger!
-    for step in range(1, 901):
-        if step <= 550:
-            obs, anc, mask, ext, act_gt, R_gt, p_gt = make_expert_episodes(64, 9, 12, cay, sensor)
+    opt = torch.optim.AdamW(model.parameters(), lr=4e-3 if kind != "tf2" else 2.5e-3, weight_decay=1e-4)
+    total_steps = 1100
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps)
+
+    # Stage 1: 600 steps aligned BC; Stage 2: 500 steps cosine-annealed on-policy DAgger (beta 0.3 -> 0.0)!
+    for step in range(1, total_steps + 1):
+        if step <= 600:
+            obs, anc, mask, ext, act_gt, R_gt, p_gt = make_nav_episodes_aligned(64, 9, 12, cay, sensor)
         else:
+            beta = 0.30 * (1.0 - (step - 600) / 500.0)
             model.eval()
-            obs, anc, mask, ext, act_gt, R_gt, p_gt = rollout_dagger_batch(model, kind, 48, 9, 12, cay, sensor, beta_expert=0.20)
+            obs, anc, mask, ext, act_gt, R_gt, p_gt = rollout_dagger_batch(model, kind, 48, 9, 12, cay, sensor, beta_expert=beta)
             model.train()
 
         if kind == "saryu":
@@ -266,11 +338,10 @@ def train_nav(kind: str, cay: torch.Tensor, sensor: CrookedSensor, seed: int):
             R_p = model["dec_r"](h)
             p_p = model["dec_p"](h)
 
-        # Dock-phase action loss (predict next-step velocity during docking) + auxiliary pose loss
         dock_m = ext[..., 7:8]
         act_loss = ((act_p - act_gt).pow(2) * dock_m).sum() / dock_m.sum().clamp_min(1.0)
         pose_loss = F.mse_loss(R_p, R_gt) + F.mse_loss(p_p, p_gt)
-        loss = 4.0 * act_loss + pose_loss
+        loss = 5.0 * act_loss + 2.0 * pose_loss
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
@@ -298,8 +369,11 @@ def main():
     print("-" * 96, flush=True)
     print(f"{'Oracle Classical Ceiling':<28s} | {'---':>7s} | {o1[0]:6.1f}% / {o1[1]:5.2f}m     | {o3[0]:6.1f}% / {o3[1]:5.2f}m     | {'---':>7s}", flush=True)
 
+    run_list = (("saryu", "Saryu-NavBrain (~4k)"),) if "--saryu-only" in sys.argv else (
+        ("gru", "Matched GRU (2L)"), ("tf2", "Matched 2L Transformer"), ("saryu", "Saryu-NavBrain (~4k)")
+    )
     best_saryu = None
-    for k, lbl in (("gru", "Matched GRU (2L)"), ("tf2", "Matched 2L Transformer"), ("saryu", "Saryu-NavBrain (~3.5k)")):
+    for k, lbl in run_list:
         t_k = time.time()
         rs = [train_nav(k, cay, sensor, s) for s in seeds]
         dt_s = (time.time() - t_k) / len(seeds)
