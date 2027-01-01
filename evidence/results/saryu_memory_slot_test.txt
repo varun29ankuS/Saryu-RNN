@@ -1,0 +1,15 @@
+=== #76 CONTROLLED MEMORY-SLOT BENCHMARK (Review Round 6, Sec 5 | 4,096 fresh eps, 4 UNSEEN sensors, 3 seeds) ===
+Memory in Slot               | Params |     1x (T_w=12) |     3x (T_w=48) |   10x (T_w=180) | Train s
+------------------------------------------------------------------------------------------------------
+Classical Mode-Aware Limit   |    --- |   92.0% / 0.18m |   84.2% / 0.23m |   50.2% / 0.65m |     ---
+Mode-Blind (Ignores Mode)    |    --- |   19.0% / 5.87m |   13.4% / 6.96m |    8.4% / 8.45m |     ---
+Do Nothing                   |    --- |    0.1% / 2.73m |    0.1% / 3.63m |    0.0% / 5.83m |     ---
+------------------------------------------------------------------------------------------------------
+None (No Memory)             |    697 |    3.4% / 3.71m |    1.0% / 4.97m |    0.5% / 6.93m |    7.5s
+PureHH (O(d), g=0)           |  1,565 |   92.0% / 0.18m |   84.2% / 0.23m |   50.2% / 0.65m |   39.5s
+Same-Size GRU                |  2,329 |   92.1% / 0.18m |   83.7% / 0.25m |   47.8% / 0.92m |   26.5s
+Larger GRU (~4x)             |  7,481 |   92.1% / 0.18m |   84.2% / 0.23m |   50.0% / 0.67m |   42.1s
+Small 2L Transformer         | 10,713 |   39.3% / 1.93m |    1.1% / 4.92m |    0.4% / 7.04m |   38.9s
+
+Pre-registered pass mark at 3x: PureHH (84.2%) - Same-Size GRU (83.7%) = +0.5 pts -> FAIL (< +10.0 pts -> ship GRU in slot!)
+Done in 695.0s on laptop CPU.
