@@ -1,0 +1,13 @@
+=== #78 ZERO-RETRAINING ADAPTATION TO 4,096 BRAND-NEW UNSEEN 3D ROBOTS (3 seeds, trained K=8) ===
+Online Adapter (FROZEN weights)  | Params |       K=4 steps |       K=8 steps |      K=16 steps | Train s
+--------------------------------------------------------------------------------------------------------
+Oracle (knows M_robot)           |    --- |  100.0% / 0.00m |  100.0% / 0.00m |  100.0% / 0.00m |     ---
+Classical Online RLS             |    --- |   96.4% / 0.05m |  100.0% / 0.00m |  100.0% / 0.00m |     ---
+No-Adaptation (M = I_3)          |    --- |    5.4% / 7.44m |    5.2% / 7.51m |    5.0% / 7.44m |     ---
+--------------------------------------------------------------------------------------------------------
+Matched GRU (in-context)         | 12,003 |    5.3% / 1.96m |    8.1% / 1.89m |    8.7% / 1.96m |    9.5s
+Small 2L Transformer             | 17,603 |   39.4% / 2.47m |   65.1% / 2.21m |   66.7% / 2.17m |   48.7s
+Saryu Matrix2D Fast-Weights      |  1,462 |   83.3% / 0.19m |   99.8% / 0.01m |  100.0% / 0.00m |    7.6s
+
+Pre-registered bar @K=16: Matrix2D (100.0%) - Best Neural Base (66.7%) = +33.3 pts -> PASS (>= +15.0 pts)
+Done in 208.1s on laptop CPU.

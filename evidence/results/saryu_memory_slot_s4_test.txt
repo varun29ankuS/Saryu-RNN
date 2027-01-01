@@ -1,0 +1,27 @@
+=== #77A: 24-STATE S_4 CUBE-ROTATION MODE (Clean Discrete Events) (4,096 fresh eps, 4 UNSEEN sensors, 3 seeds) ===
+Memory in Slot             | Params |     1x (T_w=12) |     3x (T_w=48) |   10x (T_w=180) | Train s
+----------------------------------------------------------------------------------------------------
+Classical S_4 Limit        |    --- |   92.0% / 0.18m |   84.5% / 0.23m |   50.5% / 0.66m |     ---
+Mode-Blind (Ignores S_4)   |    --- |    4.1% / 7.53m |    3.5% / 8.18m |    2.4% / 9.82m |     ---
+----------------------------------------------------------------------------------------------------
+None (No Memory)           |  1,193 |    0.3% / 2.91m |    0.1% / 3.87m |    0.0% / 6.36m |    4.0s
+PureHH (O(d), g=0)         |  3,169 |   92.0% / 0.18m |   84.5% / 0.23m |   50.4% / 0.66m |   32.7s
+Same-Size GRU              |  4,793 |   92.0% / 0.18m |   84.2% / 0.23m |   42.3% / 1.07m |   15.2s
+Larger GRU (~3x)           | 16,169 |   92.0% / 0.18m |   84.3% / 0.23m |   46.4% / 0.85m |   27.6s
+Small 2L Transformer       | 10,985 |   26.1% / 2.07m |    0.2% / 4.11m |    0.0% / 6.75m |   24.7s
+Pre-registered bar @3x: PureHH (84.5%) - Same-Size GRU (84.2%) = +0.3 pts (@10x: +8.1 pts) -> FAIL (< +15.0 pts)
+
+=== #77B: 24-STATE S_4 CUBE-ROTATION MODE (Noisy 6D Continuous Tactile, sigma=0.20) (4,096 fresh eps, 4 UNSEEN sensors, 3 seeds) ===
+Memory in Slot             | Params |     1x (T_w=12) |     3x (T_w=48) |   10x (T_w=180) | Train s
+----------------------------------------------------------------------------------------------------
+Classical S_4 Limit        |    --- |   92.0% / 0.18m |   84.5% / 0.23m |   50.5% / 0.66m |     ---
+Mode-Blind (Ignores S_4)   |    --- |    4.1% / 7.53m |    3.5% / 8.18m |    2.4% / 9.82m |     ---
+----------------------------------------------------------------------------------------------------
+None (No Memory)           |  1,265 |    0.3% / 2.90m |    0.1% / 3.88m |    0.0% / 6.28m |    5.2s
+PureHH (O(d), g=0)         |  3,241 |   90.1% / 0.20m |   74.1% / 0.34m |    1.0% / 2.93m |   36.7s
+Same-Size GRU              |  4,865 |   89.8% / 0.21m |   78.9% / 0.37m |   38.5% / 1.67m |   15.0s
+Larger GRU (~3x)           | 16,313 |   89.8% / 0.21m |   79.5% / 0.39m |   40.6% / 1.56m |   28.6s
+Small 2L Transformer       | 11,057 |    9.8% / 2.54m |    0.2% / 3.89m |    0.0% / 6.34m |   26.1s
+Pre-registered bar @3x: PureHH (74.1%) - Same-Size GRU (78.9%) = -4.8 pts (@10x: -37.5 pts) -> FAIL (< +15.0 pts)
+
+Done in 851.3s on laptop CPU.
