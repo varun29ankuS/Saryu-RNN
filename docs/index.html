@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
-<title>Saryu — a recurrent language model carried by reflections</title>
-<meta name="description" content="Saryu is a recurrent language model whose state is moved by input-dependent Householder reflections: order-sensitive, provably bounded, constant memory per token, trained with an exact chunk-parallel kernel.">
-<meta property="og:title" content="Saryu">
-<meta property="og:description" content="A recurrent language model whose state is moved by Householder reflections.">
+<title>Saryu — Factorized Geometric State-Space Models &amp; Inverse-Metric Fast Weights</title>
+<meta name="description" content="Saryu is an open research programme on factorized geometric state-space models, Householder recurrent memory, and prior-anchored inverse-metric fast weights with an exact O(log T) Redheffer Star-Product parallel scan.">
+<meta property="og:title" content="Saryu-RNN — Factorized Geometric SSMs &amp; Redheffer Parallel Fast Weights">
+<meta property="og:description" content="Uniform SPD bounds, O(log T) Redheffer parallel scan (4.3e-6 FP32 parity at T=2,048), Three-Regime embodied synthesis, and an open falsification ledger.">
 <meta property="og:url" content="https://varun29ankus.github.io/Saryu-RNN/">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'%3E%3Ccircle cx='48' cy='38' r='16' fill='%23e08a1e'/%3E%3Cg stroke='%23e08a1e' stroke-width='5' stroke-linecap='round'%3E%3Cline x1='48' y1='6' x2='48' y2='15'/%3E%3Cline x1='16' y1='38' x2='25' y2='38'/%3E%3Cline x1='80' y1='38' x2='71' y2='38'/%3E%3C/g%3E%3Cpath d='M8 70 C 24 58, 34 82, 48 70 S 72 58, 88 70' stroke='%230f6d82' stroke-width='9' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -19,7 +19,7 @@
   --bg:#fbf8f2; --bg2:#f4ecdf; --card:#ffffff; --ink:#16242c; --ink2:#2e4049; --muted:#5f6d75;
   --line:#e7ddcc; --line2:#f0e7d8;
   --river:#0f6d82; --river2:#12849c; --sun:#e08a1e; --sun2:#f6c45c;
-  --accA:#1f6f8b; --accB:#c0562b;
+  --accA:#1f6f8b; --accB:#c0562b; --ok:#1b7f5c;
   --code:#14313a; --codeink:#e8f1f3;
   --shadow:0 1px 2px rgba(22,36,44,.04), 0 8px 24px rgba(22,36,44,.06);
   --serif:"Fraunces", Georgia, "Times New Roman", serif;
@@ -30,47 +30,57 @@
 html{scroll-behavior:smooth}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.68 var(--sans);-webkit-font-smoothing:antialiased}
 a{color:var(--river);text-underline-offset:3px} a:hover{color:var(--sun)}
-.wrap{max-width:1060px;margin:0 auto;padding-inline:22px}
+.wrap{max-width:1080px;margin:0 auto;padding-inline:22px}
 
 /* nav */
-nav{position:sticky;top:0;z-index:20;background:rgba(251,248,242,.9);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
-nav .wrap{display:flex;align-items:center;gap:20px;height:62px;overflow-x:auto;white-space:nowrap}
+nav{position:sticky;top:0;z-index:20;background:rgba(251,248,242,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:18px;height:62px;overflow-x:auto;white-space:nowrap}
 nav .brand{display:flex;align-items:center;gap:10px;margin-right:auto;text-decoration:none}
 nav .brand span{font:700 21px var(--serif);color:var(--ink);letter-spacing:-.01em}
-nav a.l{color:var(--muted);text-decoration:none;font-size:14.5px;font-weight:500} nav a.l:hover{color:var(--river)}
-nav a.cta{color:#fff;background:var(--river);padding:7px 14px;border-radius:8px}
+nav a.l{color:var(--muted);text-decoration:none;font-size:14px;font-weight:500} nav a.l:hover{color:var(--river)}
+nav a.cta{color:#fff;background:var(--river);padding:7px 14px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:600}
 nav a.cta:hover{background:var(--river2);color:#fff}
 
 /* hero */
-header.hero{position:relative;overflow:hidden;padding-block:64px 44px;
-  background:radial-gradient(1100px 380px at 78% -8%, #fdf0d8 0%, rgba(253,240,216,0) 62%), var(--bg)}
+header.hero{position:relative;overflow:hidden;padding-block:62px 46px;
+  background:radial-gradient(1100px 400px at 78% -8%, #fdf0d8 0%, rgba(253,240,216,0) 62%), var(--bg)}
 .heroGrid{display:grid;grid-template-columns:auto 1fr;gap:26px;align-items:start}
 @media (max-width:720px){.heroGrid{grid-template-columns:1fr;gap:14px}}
-.mark{width:104px;height:104px;flex:none}
-.hero h1{font:700 clamp(50px,8.5vw,88px)/1 var(--serif);margin:0 0 12px;letter-spacing:-.025em}
+.mark{width:102px;height:102px;flex:none}
+.hero h1{font:700 clamp(48px,8vw,82px)/1 var(--serif);margin:0 0 10px;letter-spacing:-.025em}
 .hero .etym{font:500 14.5px var(--sans);color:var(--sun);margin:0 0 14px;letter-spacing:.01em}
-.hero p.lead{font-size:clamp(18px,2.2vw,23px);line-height:1.5;max-width:700px;margin:0 0 26px;color:var(--ink2)}
+.hero p.lead{font-size:clamp(17.5px,2.1vw,21.5px);line-height:1.52;max-width:760px;margin:0 0 24px;color:var(--ink2)}
 .hero p.lead b{color:var(--river);font-weight:600}
-.btns{display:flex;flex-wrap:wrap;gap:11px;margin-bottom:38px}
-.btn{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:10px;text-decoration:none;
-  font-weight:600;font-size:15px;border:1px solid var(--line);color:var(--ink);background:var(--card);box-shadow:var(--shadow)}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:34px}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:10px 16px;border-radius:10px;text-decoration:none;
+  font-weight:600;font-size:14.5px;border:1px solid var(--line);color:var(--ink);background:var(--card);box-shadow:var(--shadow)}
 .btn.primary{background:var(--river);border-color:var(--river);color:#fff}
 .btn.primary:hover{background:var(--river2);color:#fff}
 .btn:hover{border-color:var(--river2);color:var(--river)}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:14px}
 .stat{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;box-shadow:var(--shadow)}
-.stat b{display:block;font:600 29px/1.15 var(--serif);color:var(--river)}
-.stat span{color:var(--muted);font-size:13.8px}
+.stat b{display:block;font:600 26px/1.18 var(--serif);color:var(--river);margin-bottom:4px}
+.stat span{color:var(--muted);font-size:13.5px;line-height:1.45;display:block}
 
 /* sections */
-section{padding-block:60px;border-top:1px solid var(--line)}
-section h2{font:600 clamp(29px,3.8vw,38px)/1.16 var(--serif);margin:0 0 10px;letter-spacing:-.015em}
-section .kicker{font:500 12.5px var(--mono);color:var(--sun);text-transform:uppercase;letter-spacing:.14em;margin-bottom:9px}
-section p.sub{color:var(--muted);max-width:740px;margin:0 0 28px}
-.eq{font:14.5px/1.75 var(--mono);background:var(--code);color:var(--codeink);border-radius:12px;padding:16px 20px;overflow-x:auto;white-space:pre}
-.grid2{display:grid;grid-template-columns:1.05fr .95fr;gap:26px;align-items:start}
+section{padding-block:58px;border-top:1px solid var(--line)}
+section h2{font:600 clamp(27px,3.6vw,36px)/1.18 var(--serif);margin:0 0 10px;letter-spacing:-.015em}
+section .kicker{font:500 12.5px var(--mono);color:var(--sun);text-transform:uppercase;letter-spacing:.14em;margin-bottom:8px}
+section p.sub{color:var(--muted);max-width:780px;margin:0 0 26px}
+.eq{font:13.8px/1.75 var(--mono);background:var(--code);color:var(--codeink);border-radius:12px;padding:16px 20px;overflow-x:auto;white-space:pre}
+.grid2{display:grid;grid-template-columns:1.05fr .95fr;gap:24px;align-items:start}
 @media (max-width:880px){.grid2{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;box-shadow:var(--shadow)}
+
+/* cards grids */
+.cards4{display:grid;grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:16px}
+.cards3{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:16px}
+.pcard h3{font:600 17px/1.32 var(--sans);margin:0 0 8px}
+.pcard .tag{display:inline-block;font:500 11.5px var(--mono);padding:3px 8px;border-radius:6px;background:var(--bg2);color:var(--sun);margin-bottom:10px}
+.pcard .tag.new{background:#e7f4f7;color:var(--river)}
+.pcard .tag.ok{background:#e6f5ee;color:var(--ok)}
+.pcard p{margin:0 0 12px;color:var(--ink2);font-size:14.5px;line-height:1.58}
+.pcard a.ev{font:500 13px var(--mono);text-decoration:none}
 
 /* demo */
 #demo svg{width:100%;height:auto;display:block;touch-action:none}
@@ -83,50 +93,25 @@ input[type=range]{width:100%;accent-color:var(--river)}
 .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13px;color:var(--muted);margin-top:10px}
 .sw{display:inline-block;width:18px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
 
-/* pipeline */
-.pipe{display:flex;flex-direction:column;align-items:center}
-.stage{width:min(100%,560px);text-align:center;padding:11px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);font-size:15px;box-shadow:var(--shadow)}
-.stage small{display:block;color:var(--muted);font-size:12.5px}
-.stage.norm{background:var(--bg2);box-shadow:none}
-.stage.rec{background:linear-gradient(180deg,#fdf1dc,#fbe8c8);border-color:#eccf96;font-weight:600}
-.arrow{width:2px;height:18px;background:var(--line);position:relative}
-.arrow:after{content:"";position:absolute;left:-4px;bottom:-2px;border:5px solid transparent;border-top-color:var(--line)}
-.proj{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;width:min(100%,720px)}
-@media (max-width:640px){.proj{grid-template-columns:repeat(2,1fr)}}
-.proj .stage{width:auto;background:#eef6f8;border-color:#cfe4ea;font:13px/1.45 var(--mono);box-shadow:none}
-
-/* why */
-.why{display:grid;grid-template-columns:repeat(auto-fit,minmax(295px,1fr));gap:16px}
-.why .card h3{font:600 17.5px/1.32 var(--sans);margin:0 0 8px}
-.why .card h3 span{color:var(--sun);font:500 12.5px var(--mono);display:block;margin-bottom:5px}
-.why .card p{margin:0 0 10px;color:var(--ink2);font-size:14.8px}
-.why .card a.ev{font:500 12.8px var(--mono);text-decoration:none}
-
-/* results */
-.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--card);box-shadow:var(--shadow)}
-table{border-collapse:collapse;width:100%;min-width:620px;font-size:15px}
-th,td{padding:11px 15px;text-align:right;border-bottom:1px solid var(--line2)}
+/* tables */
+.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--card);box-shadow:var(--shadow);margin-top:18px}
+table{border-collapse:collapse;width:100%;min-width:640px;font-size:14.5px}
+th,td{padding:11px 14px;text-align:right;border-bottom:1px solid var(--line2)}
 th:first-child,td:first-child{text-align:left}
-thead th{font:500 12.5px var(--mono);color:var(--muted);background:var(--bg2)}
+thead th{font:500 12px var(--mono);color:var(--muted);background:var(--bg2)}
 tr.hl td{font-weight:600;color:var(--river)}
+tr.warn td{color:var(--accB)}
 tr:last-child td{border-bottom:0}
-.charts{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:22px}
-@media (max-width:880px){.charts{grid-template-columns:1fr}}
-.chart svg{width:100%;height:auto;display:block}
-.chart h3{font:600 15px var(--sans);margin:0 0 6px}
-.chart p{font-size:13.2px;color:var(--muted);margin:8px 0 0}
-ul.honest{padding-left:20px;margin:22px 0 0;color:var(--ink2)} ul.honest li{margin-bottom:8px}
+ul.honest{padding-left:20px;margin:20px 0 0;color:var(--ink2)} ul.honest li{margin-bottom:9px;font-size:15px}
 
 /* code */
-pre.code{position:relative;font:13.8px/1.65 var(--mono);background:var(--code);color:var(--codeink);border-radius:12px;padding:16px 18px;overflow-x:auto;margin:0 0 14px}
+pre.code{position:relative;font:13.5px/1.65 var(--mono);background:var(--code);color:var(--codeink);border-radius:12px;padding:16px 18px;overflow-x:auto;margin:0 0 14px}
 button.copy{position:absolute;top:8px;right:8px;font:500 12px var(--sans);background:transparent;color:var(--codeink);border:1px solid #47707c;border-radius:7px;padding:4px 9px;cursor:pointer;opacity:.85}
 button.copy:hover{opacity:1;border-color:var(--sun2)}
 .cmt{color:#93b8c2}
-.status{display:grid;grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:14px}
-.status .card b{display:block;font:500 12.5px var(--mono);text-transform:uppercase;letter-spacing:.12em;margin-bottom:6px}
-.ok b{color:#1f8a5b} .next b{color:var(--sun)} .plan b{color:var(--muted)}
+
 footer{border-top:1px solid var(--line);padding-block:34px;color:var(--muted);font-size:14px;background:var(--bg2)}
-footer .wrap{display:flex;flex-wrap:wrap;gap:12px 26px;justify-content:space-between;align-items:center}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 24px;justify-content:space-between;align-items:center}
 footer .fbrand{display:flex;align-items:center;gap:9px}
 </style>
 </head>
@@ -144,38 +129,143 @@ footer .fbrand{display:flex;align-items:center;gap:9px}
     </svg>
     <span>Saryu</span>
   </a>
-  <a class="l" href="#idea">Idea</a>
-  <a class="l" href="#architecture">Architecture</a>
-  <a class="l" href="#why">Why this way</a>
-  <a class="l" href="#results">Results</a>
+  <a class="l" href="#papers">Papers</a>
+  <a class="l" href="#paperd">Redheffer Scan</a>
+  <a class="l" href="#regimes">3 Regimes</a>
+  <a class="l" href="#demo-section">Householder Demo</a>
+  <a class="l" href="#honest">Falsification Ledger</a>
   <a class="l" href="#start">Quickstart</a>
-  <a class="l" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/main.pdf">Paper</a>
-  <a class="l cta" href="https://github.com/varun29ankuS/Saryu-RNN">GitHub</a>
+  <a class="l" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/llms.txt">llms.txt</a>
+  <a class="cta" href="https://github.com/varun29ankuS/Saryu-RNN">GitHub</a>
 </div></nav>
 
 <header class="hero"><div class="wrap heroGrid">
   <img class="mark" src="logo.svg" alt="Saryu logo: a rising sun over a river">
   <div>
     <h1>Saryu</h1>
-    <p class="etym">Open architecture research, built in India.</p>
-    <p class="lead">A recurrent language model whose state is moved by <b>Householder reflections</b> — so it remembers the order of what it read, stays provably bounded, and costs the same per token at any context length.</p>
+    <p class="etym">Open architecture research programme — built in India · Apache-2.0.</p>
+    <p class="lead">Factorized geometric state-space models, Householder recurrent memory, and <b>prior-anchored inverse-metric fast weights</b> with an exact <b>O(log T) Redheffer Star-Product parallel scan</b> — paired with an open ledger of every falsified hypothesis.</p>
     <div class="btns">
-      <a class="btn primary" href="https://github.com/varun29ankuS/Saryu-RNN">View on GitHub</a>
-      <a class="btn" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/main.pdf">Read the paper (draft v1)</a>
-      <a class="btn" href="https://github.com/varun29ankuS/Saryu-RNN/releases/tag/v0.1">Download weights</a>
+      <a class="btn primary" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperD.pdf">Paper D v3.1 (PDF)</a>
+      <a class="btn primary" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperC.pdf">Paper C v8 (PDF)</a>
+      <a class="btn" href="https://github.com/varun29ankuS/Saryu-RNN">GitHub Repo</a>
+      <a class="btn" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/llms.txt">Research Map (llms.txt)</a>
+      <a class="btn" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/OPEN_PROBLEMS.md">Open Problems</a>
     </div>
     <div class="stats">
-      <div class="stat"><b>11,904</b><span>numbers of state for the whole 25M model, at any context length</span></div>
-      <div class="stat"><b>1.433 bpc</b><span>on enwik8 characters, at the 512-character context the model actually uses</span></div>
-      <div class="stat"><b>4.8 × 10⁻⁷</b><span>largest gap between the parallel kernel and the step-by-step recurrence</span></div>
+      <div class="stat"><b>4.29 × 10⁻⁶</b><span>FP32 parity of O(log T) Redheffer scan vs step() at T=2,048 (6.66×10⁻¹⁵ in FP64)</span></div>
+      <div class="stat"><b>97.9% / 88.8%</b><span>157-param sheared GL(3) (undamped / prior-damped) vs 1.1–4.8% Delta-Rule</span></div>
+      <div class="stat"><b>0 violations</b><span>Two-sided SPD bounds across 4,096 rank-1 steps in FP32 &amp; FP64 · 20/20 unit tests</span></div>
+      <div class="stat"><b>88.5% / 91.0%</b><span>LIBERO-10 &amp; LIBERO-Spatial on 1× T4 (37.5M trainable, zero robot pretraining)</span></div>
     </div>
   </div>
 </div></header>
 
-<section id="idea"><div class="wrap">
-  <div class="kicker">The idea</div>
-  <h2>Order lives in the state</h2>
-  <p class="sub">Every layer keeps a small vector per head. Each token applies two input-dependent Householder transforms to it, then a gate mixes in new content. A reflection preserves the state's length, and two reflections about different mirrors do not commute — so reading <i>a then b</i> leaves a different state than <i>b then a</i>. Drag the state, move the mirrors.</p>
+<section id="papers"><div class="wrap">
+  <div class="kicker">Research Programme</div>
+  <h2>Four technical reports, one evolving question</h2>
+  <p class="sub">Can compact, persistent, geometrically structured state evolution — O(1) memory in sequence length T — handle non-abelian tracking, physical estimation, and fast adaptation while staying honest about where classical mathematics or flat GRUs win?</p>
+  <div class="cards4">
+    <div class="card pcard">
+      <span class="tag new">Paper D · Draft v3.1</span>
+      <h3>Prior-Anchored Inverse-Metric Fast Weights &amp; Redheffer Scan</h3>
+      <p>Full-matrix inverse-metric memory with proven uniform SPD bounds, exact two-stage O(log T) Redheffer parallel scan, sheared GL(3) &amp; 16D swap benchmarks, plus companion gauge-connection study.</p>
+      <a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperD.pdf">paper/paperD.pdf →</a>
+    </div>
+    <div class="card pcard">
+      <span class="tag ok">Paper C · Draft v8</span>
+      <h3>Factorized Geometric State-Space Models</h3>
+      <p>Direct-Gauge SE(3), directed manifold coupling, hyperbolic SL(2,R) parse trees, EuRoC MAV raw 200 Hz IMU &amp; 15-state ESKF, MuJoCo 4.2.0 arms, and the Three-Regime Synthesis.</p>
+      <a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperC.pdf">paper/paperC.pdf →</a>
+    </div>
+    <div class="card pcard">
+      <span class="tag">Paper B · Theory</span>
+      <h3>Quantised Finite-Subgroup Failure Theorem</h3>
+      <p>Formal analysis of why quantized orthogonal/Householder recurrences collapse on finite non-abelian group tracking and how continuous parameterization avoids it.</p>
+      <a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperB.pdf">paper/paperB.pdf →</a>
+    </div>
+    <div class="card pcard">
+      <span class="tag">Paper A · Foundation</span>
+      <h3>Householder Recurrent State-Tracking</h3>
+      <p>Input-dependent Householder reflections (PureHH) and 2D matrix memory (Matrix2D), exact chunk-parallel training kernels, and character-level enwik8 language modeling.</p>
+      <a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/main.pdf">paper/main.pdf →</a>
+    </div>
+  </div>
+</div></section>
+
+<section id="paperd"><div class="wrap">
+  <div class="kicker">Paper D · #80–#84C</div>
+  <h2>Prior-Anchored Inverse-Metric Memory &amp; O(log T) Redheffer Scan</h2>
+  <p class="sub">First-order fast weights (DeltaNet, gated delta-rule, inner-SGD) stall under temporally correlated keys. Maintaining a full inverse metric P<sub>t</sub> fixes correlated adaptation, covariance-space shrinkage bounds P<sub>t</sub> strictly in SPD(d<sub>k</sub>), and 1959 quantum scattering's Redheffer Star Product parallelizes the nonlinear Riccati recursion in O(log T) depth.</p>
+  <div class="grid2">
+    <div>
+      <div class="eq"># PriorDampedMetricMatrix2D (O(1) step, uniform SPD bounds):
+g_t = (P_{t-1} k_t) / (λ + k_tᵀ P_{t-1} k_t)
+S_t = S_{t-1} + (v_t − S_{t-1} k_t) g_tᵀ
+P_t = λ (P_{t-1} − g_t k_tᵀ P_{t-1}) + (1 − λ) P_0
+→ (1 − λ) ε⁻¹ I  ⪯  P_t  ⪯  ε⁻¹ I   ∀ t ≥ 1 (Prop. 1)</div>
+    </div>
+    <div>
+      <div class="eq"># Redheffer Star-Product O(log T) Parallel Scan (Prop. 2):
+Step: (F_t, Q_t, J_t) = (√λ I, (1 − λ) P_0, λ⁻¹ k_t k_tᵀ)
+Combine (F₁,Q₁,J₁) ★ (F₂,Q₂,J₂):
+  M   = I + Q₁ J₂   (all eigenvalues real &amp; ≥ 1 → nonsingular)
+  F₁₂ = F₂ M⁻¹ F₁,   Q₁₂ = Q₂ + F₂ M⁻¹ Q₁ F₂ᵀ
+  J₁₂ = J₁ + F₁ᵀ J₂ M⁻¹ F₁   → Stage 2 affine scan for S_t</div>
+    </div>
+  </div>
+
+  <div class="tablewrap"><table>
+    <thead><tr><th>Parallel Scan Method (#84A vs #84B, d<sub>k</sub>=8, λ=0.92, ε=0.2)</th><th>T = 16</th><th>T = 64</th><th>T = 256</th><th>T = 2,048</th></tr></thead>
+    <tbody>
+      <tr class="warn"><td>Naive GL(2d<sub>k</sub>) Möbius Transfer Scan (FP64, Full-Rank)</td><td>1.02×10⁻¹¹</td><td>2.05×10⁻⁴</td><td>1.25×10³</td><td>&gt;10²¹⁸ (T=1024)</td></tr>
+      <tr class="warn"><td>Naive GL(2d<sub>k</sub>) Möbius Transfer Scan (FP32, Full-Rank)</td><td>1.71×10⁻³</td><td>5.53×10²</td><td>NaN</td><td>NaN</td></tr>
+      <tr class="hl"><td>Redheffer Star-Product Scan (FP64, Full-Rank / Rank-1)</td><td>6.22×10⁻¹⁵</td><td>6.22×10⁻¹⁵</td><td>6.22×10⁻¹⁵</td><td>6.66×10⁻¹⁵ / 1.78×10⁻¹⁵</td></tr>
+      <tr class="hl"><td>Redheffer Star-Product Scan (FP32, Full-Rank / Rank-1)</td><td>4.77×10⁻⁶</td><td>4.29×10⁻⁶</td><td>3.34×10⁻⁶</td><td>4.29×10⁻⁶ / 4.29×10⁻⁶</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="tablewrap"><table>
+    <thead><tr><th>Benchmark (Paper D v3.1, 3 seeds)</th><th>Undamped Metric2D</th><th>PriorDamped Metric2D</th><th>Classical 16D RLS (frozen)</th><th>Custom Delta-Rule / Transf.</th></tr></thead>
+    <tbody>
+      <tr class="hl"><td>General Sheared GL(3) (κ∈[2,8], ρ=0.85, 157p)</td><td>97.9 ± 0.6%</td><td>88.8 ± 0.2%</td><td>—</td><td>1.1–4.8% / 2.3%</td></tr>
+      <tr><td>Stationary 16D Nonlinear (K=4 / 8 / 16, 1,941p)</td><td>17.4 / 29.5 / 35.8%</td><td>18.2 / 29.7 / 35.3%</td><td>12.5 / 20.8 / 28.6%</td><td>2.2–5.9% / 9.3–20.7%</td></tr>
+      <tr class="hl"><td>Non-Stationary 16D Swap (Pre / Swap+8 / Post)</td><td>40.4 / 9.1 / 33.2%</td><td>37.5 / 16.6 / 32.6%</td><td>31.5 / 7.9 / 27.4%</td><td>8.7–4.6–8.5% / 5.1–1.4–1.8%</td></tr>
+      <tr><td>5 Independent 16D Encoders (matched / zero-shot)</td><td>48.3% / 1.4%</td><td>—</td><td>32.1% / 32.1%</td><td>—</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section id="regimes"><div class="wrap">
+  <div class="kicker">Paper C · Three-Regime Synthesis</div>
+  <h2>Match the state geometry to the physics of the problem</h2>
+  <p class="sub">Across 25+ benchmarks (#55–#84C), no single representation wins everywhere. Saryu's central architectural conclusion is a clean division of labor across three regimes:</p>
+  <div class="cards3">
+    <div class="card pcard">
+      <span class="tag ok">Regime 1 · Classical Wins</span>
+      <h3>Exact Physical Structure</h3>
+      <p>When low-dimensional physical kinematics or local linear dynamics are directly observed, use exact classical estimation: <b>15-state ESKF</b> (0.44 m, 12/12 blackout recovery on raw 200 Hz EuRoC) and <b>Local Affine RLS</b> (65.2% with paired active probing in MuJoCo 4.2.0, +20.3 pp, p = 2.79×10⁻⁶).</p>
+      <a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperC.pdf">Paper C §5, §7 →</a>
+    </div>
+    <div class="card pcard">
+      <span class="tag new">Regime 2 · Geometric / Associative Wins</span>
+      <h3>Structured Adaptable Memory</h3>
+      <p>When relationships have algebraic or hierarchical structure but must adapt in learned latent spaces: <b>PriorDampedMetricMatrix2D</b> (correlated &amp; non-stationary 16D), <b>RightFrameGaugeConnection</b> (18p → 0.09° at 8× on S² holonomy), and hyperbolic <b>SL(2,R)</b> (0.9k → 2.17 depth MAE at 8×).</p>
+      <a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperD.pdf">Paper D §3–§7 →</a>
+    </div>
+    <div class="card pcard">
+      <span class="tag">Regime 3 · Contractive Neural Wins</span>
+      <h3>Noisy, Imperfect Observations</h3>
+      <p>When observations are noisy and hidden discrete modes must be filtered rather than losslessly transported, contractive neural dynamics outperform undamped orthogonal transport: a <b>4.9k GRU</b> beats undamped PureHH by <b>+37.5 pts</b> at 10× on noisy tactile mode tracking (#76–#77).</p>
+      <a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/evidence/CLAIMS.md">CLAIMS.md #76–#77 →</a>
+    </div>
+  </div>
+</div></section>
+
+<section id="demo-section"><div class="wrap">
+  <div class="kicker">Interactive Demo</div>
+  <h2>Why non-commuting reflections remember order</h2>
+  <p class="sub">Two Householder reflections about different mirrors do not commute — so reading <i>a then b</i> leaves a different state than <i>b then a</i>, without losing norm. Drag the state vector <b>v</b> and adjust the mirror angle or strength β.</p>
   <div class="grid2">
     <div class="card" id="demo">
       <svg id="demoSvg" viewBox="0 0 440 440" role="img" aria-label="Two reflections applied in both orders"></svg>
@@ -188,111 +278,55 @@ footer .fbrand{display:flex;align-items:center;gap:9px}
     </div>
     <div>
       <div class="eq">h_t = (1 − g_t) · H₂ H₁ h_{t−1} + g_t · c_t
-
-H_i = I − β_i u_i u_iᵀ
-β_i = 1 − cos θ_i  ∈ [0, 2]
-g_t = ½ (1 − cos φ_t) ≤ 0.9</div>
+H_i = I − β_i u_i u_iᵀ,   β_i = 1 − cos θ_i ∈ [0, 2]</div>
       <div class="controls card" style="margin-top:14px">
         <div><label>angle between the two mirrors <output id="oAng">45°</output></label><input id="ang" type="range" min="0" max="180" value="45"></div>
         <div><label>strength β for both transforms <output id="oBeta">2.00</output></label><input id="beta" type="range" min="0" max="200" value="200"></div>
         <div class="readout" id="readout"></div>
       </div>
-      <p class="sub" style="margin-top:14px;font-size:14.5px">β = 0 leaves the state alone, β = 1 projects out one direction, β = 2 reflects it. At β = 2 the two orders differ by a rotation of four times the mirror angle, and no length is lost.</p>
+      <p class="sub" style="margin-top:14px;font-size:14.5px">β = 0 leaves the state alone, β = 1 projects out one direction, β = 2 reflects it. At β = 2 the two orders differ by a rotation of 4× the mirror angle with zero norm loss.</p>
     </div>
   </div>
 </div></section>
 
-<section id="architecture"><div class="wrap">
-  <div class="kicker">Architecture</div>
-  <h2>One Saryu block</h2>
-  <p class="sub">Each of the model's layers is this block followed by a SwiGLU feed-forward block, both residual. The recurrence is the only part that looks back more than four tokens.</p>
-  <div class="pipe">
-    <div class="stage">input x<sub>t</sub> from the residual stream</div><div class="arrow"></div>
-    <div class="stage norm">LayerNorm</div><div class="arrow"></div>
-    <div class="stage norm">causal depthwise convolution, width 4<small>a short local window for every projection</small></div><div class="arrow"></div>
-    <div class="proj">
-      <div class="stage">u = normalize(W<sub>u</sub>z)<br><small>2 unit vectors / head</small></div>
-      <div class="stage">β = 1 − cos(W<sub>θ</sub>z)<br><small>transform strength</small></div>
-      <div class="stage">g = ½(1 − cos W<sub>φ</sub>z)<br><small>one gate / head</small></div>
-      <div class="stage">c = W<sub>c</sub>z<br><small>new content</small></div>
-    </div><div class="arrow"></div>
-    <div class="stage rec">per-head recurrence &nbsp; h<sub>t</sub> = (1−g<sub>t</sub>) H₂H₁ h<sub>t−1</sub> + g<sub>t</sub>c<sub>t</sub><small>8 heads · state of d/8 numbers each · trained with the exact chunk-parallel kernel</small></div><div class="arrow"></div>
-    <div class="stage norm">RMSNorm per head</div><div class="arrow"></div>
-    <div class="stage norm">× SiLU(W<sub>o</sub>z) output gate &nbsp;→&nbsp; W<sub>out</sub> &nbsp;→ back to the residual stream</div>
-  </div>
-</div></section>
-
-<section id="why"><div class="wrap">
-  <div class="kicker">Design</div>
-  <h2>Why it is built this way</h2>
-  <p class="sub">Every choice exists for a stated reason, and most were settled by a small experiment before the language model was trained. The paper has the full arguments; each card links to its evidence.</p>
-  <div class="why">
-    <div class="card"><h3><span>01</span>Recurrent, not attention</h3><p>A transformer re-reads a cache that grows with the context. A recurrent state does not grow, so generation cost and memory per token are constant. The real question is what a fixed state can represent — the rest of this list is the answer.</p><a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/main.pdf">paper §2.4 →</a></div>
-    <div class="card"><h3><span>02</span>Reflections, not a diagonal recurrence</h3><p>Diagonal transitions commute, so a pure diagonal transport can only compute functions of the multiset of tokens. On the S₃ word problem that caps accuracy at a provable 0.385: commuting transports sit on it (0.388, 0.389); a non-commuting one goes above it (0.779).</p><a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/evidence/results/v2.txt">evidence/ceiling.py →</a></div>
-    <div class="card"><h3><span>03</span>β = 1 − cos θ</h3><p>Bounded in [0, 2] for every input, reaches the exact reflection that a sigmoid only approaches, and has zero slope there, so a reflection is a stable place to sit. In a toy sweep the sigmoid solved 0 of 16 state-tracking runs; this form solved 9 of 16.</p><a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/evidence/beta_activation.py">evidence/beta_activation.py →</a></div>
-    <div class="card"><h3><span>04</span>β learnable, not fixed at 2</h3><p>A fixed reflection can never forget along a direction and forces the same determinant sign on every token. The trained 25M model uses the whole range: near-exact reflections in its first layer, soft contractions in its last.</p><a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/evidence/parity.py">evidence/parity.py →</a></div>
-    <div class="card"><h3><span>05</span>A convex, scalar gate</h3><p>Every transform has spectral norm ≤ 1 and the write is a convex mix, so the state is bounded by its inputs for every sequence. One scalar per head commutes with the reflections — that is what makes the exact kernel possible; a per-dimension gate breaks it.</p><a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/evidence/chunkwise.py">evidence/chunkwise.py →</a></div>
-    <div class="card"><h3><span>06</span>An exact kernel, not an approximation</h3><p>Training processes chunks of 8 tokens with one unit lower-triangular solve each and no matrix inverse, with log-space rescaling that stays below e<sup>8.1</sup>. It equals the recurrence to float precision, and the tests check it on every push.</p><a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/tests/test_model.py">tests/test_model.py →</a></div>
-    <div class="card"><h3><span>07</span>A small state, facts elsewhere</h3><p>A vector per head is cheap and suits tracking <i>where</i> a sequence is. It cannot hold many independent facts — and the reason is the <i>read</i>, not the state. A query's transport is a common factor over everything stored, so it reorients all of it together and cannot select one item from a sum. A matrix read by contraction can: a faithful DeltaNet solves the task at 1.000 on three seeds where this recurrence sits at 0.32. (An earlier version of this card cited 0.984 from a results file with no run behind it; that figure is retracted and the claim re-earned.)</p><a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/evidence/results/matrix_decision.txt">matrix_decision.txt →</a></div>
-    <div class="card"><h3><span>08</span>The block matters, so hold it fixed</h3><p>A GRU placed inside the same block came close to Saryu at 5M. The surrounding anatomy does a lot of work, so comparisons keep the block fixed and swap only the transport.</p><a class="ev" href="#results">results →</a></div>
-    <div class="card"><h3><span>09</span>Small and falsifiable first</h3><p>Everything so far runs on one T4 GPU or a laptop CPU, so each design question is settled in hours. Predictions are committed before a run and reported either way — including a control recorded as falsified, and a published claim withdrawn.</p><a class="ev" href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/evidence/same_order.py">evidence/same_order.py →</a></div>
-  </div>
-</div></section>
-
-<section id="results"><div class="wrap">
-  <div class="kicker">Results so far</div>
-  <h2>Character-level enwik8</h2>
-  <p class="sub">Bits per character on the last 128 characters of 64 evaluation windows, with identical text scored at every context length. Both models were trained at context 128. Lower is better.</p>
-  <div class="tablewrap"><table>
-    <thead><tr><th>model</th><th>params</th><th>steps</th><th>ctx 128</th><th>ctx 512</th><th>ctx 2048</th><th>ctx 8192</th></tr></thead>
-    <tbody>
-      <tr class="hl"><td>Saryu 25M</td><td>25.2M</td><td>10,000</td><td>1.535</td><td>1.433</td><td>1.433</td><td>1.433</td></tr>
-      <tr><td>Saryu 5M (released checkpoint)</td><td>5.0M</td><td>5,000</td><td>1.671</td><td>1.586</td><td>1.586</td><td>1.586</td></tr>
-    </tbody>
-  </table></div>
-  <div class="charts">
-    <div class="card chart"><h3>The model reads about 512 characters, then stops</h3><svg id="chartCtx" viewBox="0 0 460 280"></svg><p>Identical text scored at every length. Past 512 the state is unchanged to six decimals, so the curve is flat.</p></div>
-    <div class="card chart"><h3>What the 25M model's transports learned</h3><svg id="chartLayers" viewBox="0 0 460 280"></svg><p>Low layers: near-exact reflections, frequent rewrites. Top layer: soft contractions, long memory.</p></div>
-  </div>
+<section id="honest"><div class="wrap">
+  <div class="kicker">Open Science &amp; Falsification</div>
+  <h2>What failed, what was retracted, and where the boundaries sit</h2>
+  <p class="sub">Every experiment — including negative results, failed pre-specified thresholds, and retracted early claims — is preserved in <a href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/evidence/CLAIMS.md">evidence/CLAIMS.md</a> (#1–#84C).</p>
   <ul class="honest">
-    <li><b>The model reads about 512 characters and no more.</b> Past that, the state entering the scored text is identical to six decimals in every layer and the predictions do not change at all.</li>
-    <li>An earlier version of this page said the model kept improving out to 8,192 characters. That came from drawing window positions separately for each length, so every column scored different text. Scoring identical text removes the effect — and makes each number better than the one it replaces.</li>
-    <li>The GRU and transformer comparisons shown here earlier used that superseded evaluation. They are removed until they are rerun.</li>
-    <li>Small models, one corpus, our own 95/5 character split — not comparable with published enwik8 numbers, and no evidence yet about LLM scale.</li>
+    <li><b>Pre-specified MuJoCo neural targets failed (#80D):</b> Upgrading 1st-order Matrix2D to 2nd-order MetricMatrix2D lifted pure-neural control from 9.1%→19.7% and 16.8%→23.2%, but both missed their pre-specified 24.1% and 31.8% targets and remain below Classical RLS (59.8% / 65.2%).</li>
+    <li><b>Unnormalized qᵀ P<sub>t</sub> q fails streaming AURC (#83D):</b> While positively correlated in stationary K=4 (r = +0.437 across 5 seeds), unnormalized leverage is confounded by ‖q‖² at low coverage in non-stationary streaming (AURC 0.6869 vs random 0.6672).</li>
+    <li><b>Zero-shot unseen sensor encoder boundary (#83D):</b> MetricMatrix2D beats 16D RLS on 5/5 matched random encoders (48.3% vs 32.1%), but drops to 1.4% zero-shot across unaligned sensor bases where classical RLS retains 32.1%.</li>
+    <li><b>GPU speedup not yet demonstrated (#84C):</b> The Redheffer scan proves exact FP32/FP64 forward &amp; gradient parity and O(log T) depth, with measured max κ₂(M) = 1,627 under 200× anisotropy; GPU throughput benchmarking and a work-efficient Blelloch kernel remain <a href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/OPEN_PROBLEMS.md">open problems</a>.</li>
+    <li><b>Four falsified physics probes (#80B, #81A, #81B):</b> Port-Hamiltonian gravity+Rayleigh basis, Variational Levenberg–Marquardt under actuator damage, Wilson RG two-scale RLS, and von Neumann density matrices on D₄ all underperformed baselines and are documented in Paper D Appendix A.</li>
   </ul>
 </div></section>
 
 <section id="start"><div class="wrap">
   <div class="kicker">Quickstart</div>
-  <h2>Run it in a minute</h2>
-  <p class="sub">Python 3.10+. The demos need only the weights; training also needs the corpus.</p>
-  <pre class="code"><button class="copy">copy</button>git clone https://github.com/varun29ankuS/Saryu-RNN &amp;&amp; cd saryu
-pip install -r requirements.txt
-gh release download v0.1 --repo varun29ankuS/Saryu-RNN -D checkpoints</pre>
-  <pre class="code"><button class="copy">copy</button>python -m pytest tests                                  <span class="cmt"># kernel exactness, norm, order, checkpoints</span>
-python scripts/talk.py "The history of India begins with "
-python scripts/serve.py                                 <span class="cmt"># web UI that shows the state while it writes</span></pre>
-</div></section>
+  <h2>Install and run in 30 seconds</h2>
+  <p class="sub">Python 3.10+, PyTorch 2.1+. Cleanly installable via <code>pyproject.toml</code>.</p>
+  <pre class="code"><button class="copy">copy</button>pip install git+https://github.com/varun29ankuS/Saryu-RNN.git
+<span class="cmt"># Or clone to run the full 20-test verification suite:</span>
+git clone https://github.com/varun29ankuS/Saryu-RNN &amp;&amp; cd Saryu-RNN
+python -m pytest -q tests/test_spinor_se3.py tests/test_saryu_brain.py tests/test_metric_memory.py</pre>
+  <pre class="code"><button class="copy">copy</button>import torch
+from robotics.saryu_jepa.metric_memory import PriorDampedMetricMatrix2D
 
-<section id="status"><div class="wrap">
-  <div class="kicker">Status</div>
-  <h2>Where Saryu is</h2>
-  <div class="status" style="margin-top:22px">
-    <div class="card ok"><b>Works</b>The reflection recurrence at 5M and 25M parameters, the exact kernel, released weights, tests and demos.</div>
-    <div class="card next"><b>Next</b>Matched comparisons at larger scale with several seeds and a second corpus; a fused GPU kernel; longer-memory gating.</div>
-    <div class="card plan"><b>Decided</b>A matrix state with a contracting read, keeping the Householder-product transition and the exact kernel. Settled by a controlled comparison after 170 runs; 13 of 22 claims made along the way are retracted in the open.</div>
-  </div>
+mem = PriorDampedMetricMatrix2D(d_k=8, d_v=6, init_lam=0.92, init_eps=0.2)
+k, v, q = torch.randn(4, 256, 8) * 0.6, torch.randn(4, 256, 6), torch.randn(4, 256, 8)
+r_par, unc_par, (S_T, P_T) = mem.forward_parallel_redheffer(k, v, q)  <span class="cmt"># O(log T) exact scan</span></pre>
 </div></section>
 
 <section id="cite"><div class="wrap">
   <div class="kicker">Cite</div>
   <h2>Citation</h2>
-  <pre class="code"><button class="copy">copy</button>@misc{sharma2026saryu,
+  <pre class="code"><button class="copy">copy</button>@misc{sharma2027saryu_paperD,
   author = {Varun Sharma},
-  title  = {Saryu: a recurrent language model whose state is carried by Householder reflections},
-  year   = {2026},
-  note   = {Technical report, draft v1},
-  url    = {https://github.com/varun29ankuS/Saryu-RNN}
+  title  = {Prior-Anchored Inverse-Metric Fast-Weight Memory: Uniform SPD Bounds and O(log T) Redheffer Parallel Scan},
+  year   = {2027},
+  note   = {Saryu Technical Report, Paper D (Draft v3.1)},
+  url    = {https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperD.pdf}
 }</pre>
 </div></section>
 
@@ -302,18 +336,23 @@ python scripts/serve.py                                 <span class="cmt"># web 
       <circle cx="48" cy="38" r="15" fill="#e08a1e"/>
       <path d="M8 70 C 24 58, 34 82, 48 70 S 72 58, 88 70" stroke="#0f6d82" stroke-width="8" fill="none" stroke-linecap="round"/>
     </svg>
-    Saryu · Varun Sharma · code and weights under Apache-2.0
+    Saryu · Varun Sharma · Apache-2.0
   </span>
-  <span><a href="https://github.com/varun29ankuS/Saryu-RNN">GitHub</a> · <a href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/main.pdf">Paper</a> · <a href="https://github.com/varun29ankuS/Saryu-RNN/releases/tag/v0.1">Weights</a></span>
+  <span>
+    <a href="https://github.com/varun29ankuS/Saryu-RNN">GitHub</a> ·
+    <a href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperD.pdf">Paper D</a> ·
+    <a href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperC.pdf">Paper C</a> ·
+    <a href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/llms.txt">llms.txt</a> ·
+    <a href="https://github.com/varun29ankuS/Saryu-RNN/blob/main/OPEN_PROBLEMS.md">Open Problems</a>
+  </span>
 </div></footer>
 
 <script>
 (function(){
   const NS = 'http://www.w3.org/2000/svg';
-  const C_INK = '#16242c', C_MUTED = '#9aa7ad', C_LINE = '#e7ddcc', C_A = '#1f6f8b', C_B = '#c0562b', C_SUN = '#e08a1e', C_RIVER = '#0f6d82';
+  const C_INK = '#16242c', C_MUTED = '#9aa7ad', C_LINE = '#e7ddcc', C_A = '#1f6f8b', C_B = '#c0562b';
   const el = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
 
-  /* ---------------- reflection demo ---------------- */
   const svg = document.getElementById('demoSvg');
   const S = 440, C = S/2, K = 88;
   let v = [1.5, 0.55];
@@ -367,35 +406,6 @@ python scripts/serve.py                                 <span class="cmt"># web 
   svg.addEventListener('pointerup', () => dragging = false);
   ang.addEventListener('input', draw); beta.addEventListener('input', draw);
 
-  /* ---------------- charts ---------------- */
-  function chart(id, xs, xlabels, series, ymin, ymax, yticks, xtitle, ytitle, legendY){
-    const g = document.getElementById(id); g.innerHTML = '';
-    const W = 460, Hh = 280, L = 58, R = 34, T = 16, B = 44;
-    const X = i => L + (W-L-R) * i / (xs.length - 1), Y = y => T + (Hh-T-B) * (1 - (y - ymin) / (ymax - ymin));
-    yticks.forEach(t => { el('line', {x1:L, x2:W-R, y1:Y(t), y2:Y(t), stroke:C_LINE}, g);
-      const tx = el('text', {x:L-8, y:Y(t)+4, 'text-anchor':'end', 'font-size':11, fill:'#7b878e', 'font-family':'JetBrains Mono, monospace'}, g); tx.textContent = t; });
-    xlabels.forEach((t, i) => { const tx = el('text', {x:X(i), y:Hh-B+18, 'text-anchor':'middle', 'font-size':11, fill:'#7b878e', 'font-family':'JetBrains Mono, monospace'}, g); tx.textContent = t; });
-    const xt = el('text', {x:(L+W-R)/2, y:Hh-6, 'text-anchor':'middle', 'font-size':12, fill:'#7b878e', 'font-family':'Inter, sans-serif'}, g); xt.textContent = xtitle;
-    const yt = el('text', {x:14, y:(T+Hh-B)/2, 'text-anchor':'middle', 'font-size':12, fill:'#7b878e', 'font-family':'Inter, sans-serif', transform:`rotate(-90 14 ${(T+Hh-B)/2})`}, g); yt.textContent = ytitle;
-    series.forEach((s, k) => {
-      el('path', {d: s.y.map((y, i) => (i ? 'L' : 'M') + X(i) + ',' + Y(y)).join(' '), stroke:s.color, 'stroke-width':2.6, fill:'none', 'stroke-dasharray': s.dash || ''}, g);
-      s.y.forEach((y, i) => el('circle', {cx:X(i), cy:Y(y), r:4, fill:s.color}, g));
-      const lx = L + 12, ly = (legendY === undefined ? T + 14 : Y(legendY)) + 18*k;
-      el('line', {x1:lx, x2:lx+18, y1:ly-4, y2:ly-4, stroke:s.color, 'stroke-width':2.6, 'stroke-dasharray': s.dash || ''}, g);
-      const tx = el('text', {x:lx+24, y:ly, 'font-size':12, fill:C_INK, 'font-family':'Inter, sans-serif'}, g); tx.textContent = s.name;
-    });
-  }
-  chart('chartCtx', [128,512,2048,8192], ['128','512','2048','8192'],
-    [{name:'Saryu 25M', y:[1.535,1.433,1.433,1.433], color:C_B},
-     {name:'Saryu 5M', y:[1.671,1.586,1.586,1.586], color:C_A}],
-    1.39, 1.75, [1.4,1.5,1.6,1.7], 'context length read', 'bits per character');
-  chart('chartLayers', [0,1,2,3], ['layer 1','layer 2','layer 3','layer 4'],
-    [{name:'mean β (2 = reflection)', y:[1.811,1.782,1.543,0.984], color:C_B},
-     {name:'mean gate g (1 = overwrite)', y:[0.433,0.294,0.185,0.093], color:C_RIVER},
-     {name:'share of exact reflections', y:[0.232,0.165,0.128,0.054], color:C_SUN, dash:'5 4'}],
-    0, 2.2, [0,0.5,1,1.5,2], '', 'mean over tokens and heads', 1.42);
-
-  /* ---------------- copy buttons ---------------- */
   document.querySelectorAll('button.copy').forEach(b => b.addEventListener('click', () => {
     const text = b.parentElement.innerText.replace(/^copy\s*/, '').replace(/\s+#.*$/gm, '');
     navigator.clipboard.writeText(text).then(() => { b.textContent = 'copied'; setTimeout(() => b.textContent = 'copy', 1400); });

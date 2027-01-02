@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "saryu-rnn"
+version = "0.4.0"
+description = "Factorized geometric state-space models, Householder recurrent memory, and prior-anchored inverse-metric fast weights with O(log T) Redheffer parallel scan."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Varun Sharma" },
+]
+keywords = [
+    "state-space-models",
+    "fast-weights",
+    "recursive-least-squares",
+    "redheffer-star-product",
+    "geometric-deep-learning",
+    "lie-groups",
+    "robotics",
+    "pytorch",
+]
+dependencies = [
+    "torch>=2.1.0",
+    "numpy>=1.24.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+mujoco = ["mujoco>=3.0"]
+
+[project.urls]
+Homepage = "https://varun29ankuS.github.io/Saryu-RNN/"
+Repository = "https://github.com/varun29ankuS/Saryu-RNN"
+"Paper C (PDF)" = "https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperC.pdf"
+"Paper D (PDF)" = "https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperD.pdf"
+
+[tool.setuptools.packages.find]
+include = ["saryu*", "robotics*"]

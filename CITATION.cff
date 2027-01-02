@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+message: "If you use Saryu-RNN, PriorDampedMetricMatrix2D, or the Redheffer parallel scan in your research, please cite this repository and/or the corresponding technical report."
+title: "Saryu-RNN: Factorized Geometric State-Space Models and Prior-Anchored Inverse-Metric Fast-Weight Memory"
+type: software
+authors:
+  - family-names: Sharma
+    given-names: Varun
+repository-code: "https://github.com/varun29ankuS/Saryu-RNN"
+url: "https://varun29ankuS.github.io/Saryu-RNN/"
+license: Apache-2.0
+version: "0.4.0"
+date-released: "2027-01-02"
+keywords:
+  - state-space-models
+  - fast-weights
+  - recursive-least-squares
+  - redheffer-star-product
+  - geometric-deep-learning
+  - lie-groups
+  - robotics
+  - recurrent-neural-networks
+references:
+  - type: report
+    title: "Factorized Geometric State-Space Models: Direct-Gauge SE(3), Directed Manifold Coupling, and Curvature-Specialized Recurrent Memory (Paper C, Draft v8)"
+    authors:
+      - family-names: Sharma
+        given-names: Varun
+    year: 2027
+    url: "https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperC.pdf"
+  - type: report
+    title: "Prior-Anchored Inverse-Metric Fast-Weight Memory: Uniform SPD Bounds and O(log T) Redheffer Parallel Scan (Paper D, Draft v3.1)"
+    authors:
+      - family-names: Sharma
+        given-names: Varun
+    year: 2027
+    url: "https://github.com/varun29ankuS/Saryu-RNN/blob/main/paper/paperD.pdf"

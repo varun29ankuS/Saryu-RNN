@@ -1,0 +1,45 @@
+# Saryu-RNN — Machine-Readable Research Map (llms.txt)
+# Repository: https://github.com/varun29ankuS/Saryu-RNN
+# Author: Varun Sharma | License: Apache-2.0
+
+## Central Research Programme
+Saryu investigates whether compact, persistent, geometrically structured state evolution
+(O(1) memory in sequence length T) can replace or complement flat Euclidean RNNs and
+growing-KV-cache attention across non-abelian tracking, geometric state estimation,
+associative memory, and embodied robotics — while explicitly mapping where classical
+mathematics (ESKF, RLS) or contractive neural models (GRU) outperform geometric layers.
+
+## Papers (PDF + LaTeX source in `paper/`)
+- Paper A (`paper/main.pdf`, `paper/main.tex`): Householder recurrent state-tracking (`PureHH`, `Matrix2D`), chunk-parallel training, `enwik8` language modeling.
+- Paper B (`paper/paperB.pdf`, `paper/paperB.tex`): Quantized finite-subgroup failure theorem for orthogonal/Householder recurrence.
+- Paper C v8 (`paper/paperC.pdf`, `paper/paperC.tex`): Factorized Geometric State-Space Models — Direct-Gauge SE(3), directed manifold coupling, hyperbolic SL(2,R) trees, EuRoC MAV raw 200 Hz IMU & 15-state ESKF, MuJoCo 4.2.0 unseen contact arms, and the Three-Regime Synthesis (Classical vs. Geometric/Associative vs. Contractive Neural).
+- Paper D v3.1 (`paper/paperD.pdf`, `paper/paperD.tex`): Prior-Anchored Inverse-Metric Fast-Weight Memory (`PriorDampedMetricMatrix2D`) — uniform two-sided SPD bounds under rank-deficient excitation, exact two-stage O(log T) Redheffer Star-Product parallel prefix scan, correlated & sheared GL(3) adaptation, non-stationary 16D latent tool-swap recovery, plus companion classical-RLS active probing and `RightFrameGaugeConnection` holonomy study.
+
+## Key Production Modules
+- `robotics/saryu_jepa/metric_memory.py`:
+  - `PriorDampedMetricMatrix2D`: full-matrix inverse-metric fast-weight memory with covariance-space shrinkage, O(1) `step()`, and exact O(log T) `forward_parallel_redheffer()`.
+  - `RightFrameGaugeConnection`: right-multiplied SO(d) Lie-algebra gauge connection with exact O(log T) associative scan.
+- `robotics/saryu_jepa/spinor_se3.py`: Direct-Gauge Dual-Quaternion SE(3) & Spin(3) state transport.
+- `robotics/saryu_jepa/saryu_brain.py`: Directed manifold-coupled embodied stack (`PureHH` -> `SE(3)` -> `Matrix2D`).
+- `saryu/`: Core Householder (`PureHH`, `Matrix2D`, `LeakyIntegrator`) layers and chunk-parallel kernels.
+
+## Verification & Falsification Record (Important for Researchers & Agents)
+- Full append-only ledger of verified results, retractions, and falsified hypotheses: `evidence/CLAIMS.md` (#1–#84C).
+- Unit test suite (20/20 passing):
+  `python -m pytest -q tests/test_spinor_se3.py tests/test_saryu_brain.py tests/test_metric_memory.py`
+- Key reproducible scripts in `evidence/` (raw logs in `evidence/results/`):
+  - `#83C`: `evidence/saryu_paperD_controls.py` (16D Classical RLS + general sheared GL(3))
+  - `#83D`: `evidence/saryu_paperD_p1_suite.py` (5-encoder 16D + zero-shot boundary, gauge controls, paired MuJoCo bootstrap CI, T=4096 FP32/FP64 SPD audit, risk-coverage curve)
+  - `#83E`: `evidence/saryu_paperD_v21_damped_vs_undamped.py` (damped vs undamped head-to-head + val-selected frozen RLS)
+  - `#84A/#84B/#84C`: `evidence/saryu_symplectic_mobius_scan_test.py`, `evidence/saryu_redheffer_scan_test.py`, `evidence/saryu_redheffer_cond_audit.py`
+
+## Explicitly Documented Negative Results & Operating Boundaries
+- Exact physical structure (raw 200 Hz IMU sparse fixes, MuJoCo 3-DoF contact arms): Classical 15-state ESKF and Local Affine RLS outperform pure-neural replacements (`#73`, `#79`, `#80D`).
+- Noisy tactile mode tracking (`#76–#77`): Contractive 4.9k GRU beats undamped `PureHH` by +37.5 pts at 10x.
+- Naive GL(2d) Mobius transfer-matrix scan (`#84A`): Overflows to NaN by T=256 in FP32 (fixed by Redheffer Star Product in `#84B`).
+- Unnormalized query leverage `q^T P_t q` (`#83D` P1.5B): Confounded by `||q||^2` at low coverage in non-stationary streaming (AURC 0.6869 vs random 0.6672).
+- Zero-shot unseen sensor encoder (`#83D` P1.1): Learned `k_net` drops to 1.4% across unaligned sensor projections (Classical 16D RLS retains 32.1%).
+- Falsified physics probes (`#80B`, `#81A`, `#81B`): Port-Hamiltonian basis, Variational LM, Wilson RG two-scale RLS, von Neumann density matrix on D_4.
+
+## Open Research Problems
+See `OPEN_PROBLEMS.md` for concrete, falsifiable next experiments ready for external replication or extension.
