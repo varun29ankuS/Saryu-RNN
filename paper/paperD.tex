@@ -1,0 +1,238 @@
+% Saryu, Paper D draft v1: Prior-Damped Second-Order Riemannian Fast-Weight Memory
+% Build:  cd paper && pdflatex paperD && pdflatex paperD
+\documentclass[10pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,xcolor,microtype,caption,enumitem,graphicx,float}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\SO}{\mathrm{SO}}
+\newcommand{\SE}{\mathrm{SE}}
+\newcommand{\SPD}{\mathrm{SPD}}
+\newcommand{\tr}{\operatorname{tr}}
+\newcommand{\norm}[1]{\left\|#1\right\|}
+
+\title{\textbf{Prior-Damped Second-Order Riemannian Fast-Weight Memory,\\Active Uncertainty Probing, and Learned Gauge Connections}\\[4pt]
+\large Technical Report --- Paper D, Draft v1 (\#80--\#83)}
+\author{Varun Sharma}
+\date{2 January 2027}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Modern fast-weight and linear-recurrent architectures---including Linear Attention, DeltaNet, Gated DeltaNet, and first-order Test-Time Training (TTT-SGD)---update their $O(1)$ associative memory $S_t$ via zeroth-order Hebbian outer products or first-order Euclidean gradient steps $S_t = S_{t-1} + \beta_t (v_t - S_{t-1} k_t) k_t^\top$. While effective on nearly orthogonal synthetic keys, first-order Euclidean updates stall dramatically when keys are temporally correlated, as occurs in physical trajectories and streaming sensors. We introduce \textbf{\texttt{PriorDampedMetricMatrix2D}}, a differentiable second-order Riemannian fast-weight layer that equips key space with a strictly bounded symmetric positive-definite inverse metric tensor $P_t \in \SPD(d_k)$ updated via prior-damped $O(1)$ Sherman--Morrison steps $P_t = \lambda(P_{t-1} - g_t k_t^\top P_{t-1}) + (1-\lambda)P_0$. We prove and verify empirically that naive Sherman--Morrison explodes to \texttt{NaN} by $T=1{,}024$ under rank-deficient keys, whereas prior damping guarantees $0 \prec P_t \preceq \epsilon^{-1} I$ for all $T \ge 1$ while enabling rapid non-stationary adaptation. Across four controlled and real-physics benchmarks (\#80--\#83): (1)~on correlated unseen 3D system identification ($\rho \in [0, 0.95]$), $157$-parameter \texttt{MetricMatrix2D} achieves $99.7\%$--$75.8\%$ vs.\ $4.9\%$--$0.4\%$ for Gated DeltaNet, $7.4\%$--$0.6\%$ for 4-step TTT-SGD, and $27.4\%$--$6.3\%$ for a $38.6\text{k}$ 2L Transformer; (2)~on non-stationary 16D nonlinear streaming adaptation with an unannounced mid-stream tool swap ($T=32 \to 96$, where classical $3\times 3$ RLS cannot run), $1{,}941$-parameter \texttt{PriorDampedMetricMatrix2D} beats all baselines by $3.8\times$--$18.1\times$ post-swap and nearly doubles undamped \texttt{MetricMatrix2D} at 8-step post-swap recovery ($16.6\%$ vs.\ $9.1\%$); (3)~its built-in epistemic uncertainty $q^\top P_t q$ correlates with prediction error without uncertainty supervision (Spearman $r = +0.704$ at $K=4$; $+13.0$ pts selective accuracy at $50\%$ coverage) and drives D-optimal active probing in live MuJoCo~4.2.0 ($65.2\%$ at $K=4$ vs.\ $51.6\%$ random, $+13.7$ pts); and (4)~an 18-parameter \texttt{RightFrameGaugeConnection} learns curved $\mathbb{S}^2$ holonomy to $0.06^\circ$ at $8\times$ ($860\times$ lower error than a $5.4\text{k}$ GRU). We also document four falsified 19th- and 20th-century physics probes openly.
+\end{abstract}
+
+% ======================================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Fast-weight programmers~\cite{schlag2021linear}, DeltaNet~\cite{yang2024deltanet}, Gated DeltaNet~\cite{yang2025gateddeltanet}, and linear Test-Time Training (TTT-Linear)~\cite{sun2024ttt} cast $O(1)$-memory sequence modeling as online optimization of a fast-weight matrix $S_t \in \R^{d_v \times d_k}$ minimizing $\mathcal{L}_t(S) = \tfrac{1}{2}\norm{S k_t - v_t}_2^2$. Crucially, all of these layers take a \emph{first-order Euclidean gradient step}:
+\begin{equation}
+  S_t = \alpha_t S_{t-1} + \beta_t \big(v_t - S_{t-1} k_t\big) k_t^\top.
+\end{equation}
+When keys $k_1,\dots,k_t$ are strongly correlated across time ($\rho \in [0.85, 0.95]$, standard in physical trajectories, robotics, and continuous sensors), the empirical Gram matrix $A_t = \sum_i k_i k_i^\top$ is ill-conditioned and first-order Euclidean updates zig-zag, failing to identify the underlying map within short adaptation windows ($K=4$--$16$).
+
+Drawing on Gauss's normal equations (1821) and Riemannian metric preconditioning (1854), we study \textbf{second-order Riemannian fast-weight memory} (\texttt{PriorDampedMetricMatrix2D}), which maintains $(S_t, P_t) \in \R^{d_v \times d_k} \times \SPD(d_k)$ in $O(1)$ memory in sequence length. Alongside this memory operator, we evaluate a companion geometric transport primitive---\textbf{\texttt{RightFrameGaugeConnection}}---that learns a skew-symmetric $\mathfrak{so}(d)$ Lie-algebra connection for path-dependent holonomy on curved manifolds with an $O(\log T)$-depth parallel prefix scan.
+
+\paragraph{Contributions.}
+\begin{enumerate}[leftmargin=*,itemsep=2pt,topsep=3pt]
+  \item \textbf{Prior-Damped Second-Order Fast Weights (Section~\ref{sec:method}):} We formulate \texttt{PriorDampedMetricMatrix2D}, prove that naive Sherman--Morrison diverges under rank-deficient keys ($7.7\times 10^{35} \to \texttt{NaN}$ at $T=1{,}024$), and prove that Bayesian prior damping $P_t = \lambda P_{\mathrm{post}} + (1-\lambda)P_0$ strictly bounds $0 \prec P_t \preceq \epsilon^{-1} I$ forever while preserving $O(1)$ inference complexity.
+  \item \textbf{Correlated \& Non-Stationary Adaptation Benchmarks (Sections~\ref{sec:corr}--\ref{sec:nonstat}):} Across correlated unseen 3D maps ($\rho \in [0, 0.95]$, \#82A) and non-stationary 16D nonlinear streaming trajectories with unannounced mid-stream tool swaps ($T=32 \to 96$, where classical $3\times 3$ RLS cannot run, \#82C, \#83A), \texttt{PriorDampedMetricMatrix2D} outperforms Gated DeltaNet, 4-step TTT-SGD, GRU, and 2L Transformers by wide margins with $20\times$--$246\times$ fewer parameters than Transformers.
+  \item \textbf{Zero-Supervision Epistemic Uncertainty \& Active Probing (Section~\ref{sec:unc}):} The inverse metric tensor $P_t$ directly yields calibrated epistemic uncertainty $\sigma^2(q) = q^\top P_t q$ (Spearman $r = +0.704$ at $K=4$; $+13.0$ pts selective accuracy at $50\%$ coverage) and D-optimal active probing in live MuJoCo~4.2.0 ($65.2\%$ at $K=4$ vs.\ $51.6\%$ random, \#80A), while pure-neural \texttt{MetricMatrix2D} more than doubles first-order \texttt{Matrix2D} in live MuJoCo ($9.1\% \to 19.7\%$, $23.2\%$ with Tiny GRU, \#80D).
+  \item \textbf{Right-Frame Gauge Connections \& Honest Falsifications (Sections~\ref{sec:gauge}--\ref{sec:falsified}):} An 18-parameter \texttt{RightFrameGaugeConnection} learns curved $\mathbb{S}^2$ holonomy to $0.06^\circ$ at $8\times$ ($860\times$ lower error than a $5.4\text{k}$ GRU) and holds $21.99^\circ$ vs.\ $72.19^\circ$ under $\sigma=0.05$ noise at $16\times$ (\#80C, \#82D). We openly document four falsified physics probes (Port-Hamiltonian basis, Variational LM, Wilson RG two-scale RLS, and von Neumann density matrices).
+\end{enumerate}
+
+All code, unit tests (14/14 passing in \texttt{tests/test\_metric\_memory.py} and companion suites), and raw logs (\texttt{evidence/results/}, \texttt{evidence/CLAIMS.md} \#80--\#83) are public at \url{https://github.com/varun29ankuS/Saryu-RNN}.
+
+% ======================================================================================
+\section{Mathematical Formulation and Stability}
+\label{sec:method}
+
+\subsection{Second-Order Riemannian Fast-Weight Memory (\texttt{PriorDampedMetricMatrix2D})}
+Let $k_t \in \R^{d_k}$, $v_t \in \R^{d_v}$, and $q_t \in \R^{d_k}$ be learned key, value, and query embeddings at step $t$. Standard exponentially weighted recursive least squares minimizes $\sum_{i=1}^t \lambda^{t-i} \norm{S k_i - v_i}_2^2 + \epsilon\lambda^t \norm{S}_F^2$ via normal equations $A_t = \lambda A_{t-1} + k_t k_t^\top$, $B_t = \lambda B_{t-1} + v_t k_t^\top$, $S_t = B_t A_t^{-1}$. For constant or scalar-gated $\lambda$, $(A_{1:T}, B_{1:T})$ admits an exact $O(\log T)$-depth parallel prefix sum in training, matching $O(1)$-memory Sherman--Morrison step updates $P_t = A_t^{-1}$ to $1.75\times 10^{-4}$ in float32 over $T=64$ steps (\#80A).
+
+\paragraph{Null-space instability of naive Sherman--Morrison.}
+In naive Sherman--Morrison, $P_t = \lambda^{-1}(P_{t-1} - g_t k_t^\top P_{t-1})$. Whenever key vectors fail to span a subspace $u \in \ker(k_{1:T})$ (common in high-dimensional learned representations), $u^\top P_t u = \lambda^{-t} \epsilon^{-1} \norm{u}_2^2 \to \infty$ exponentially, causing float32 overflow by $T \approx 800$--$1{,}000$ for $\lambda = 0.90$ (confirmed empirically in Table~\ref{tab:spd}).
+
+\paragraph{Bayesian prior damping.}
+We eliminate null-space divergence by pulling the post-update inverse metric $P_{\mathrm{post}} = P_{t-1} - g_t (k_t^\top P_{t-1})$ convexly toward the prior $P_0 = \epsilon^{-1} I_{d_k}$:
+\begin{align}
+  g_t &= \frac{P_{t-1} k_t}{\lambda + k_t^\top P_{t-1} k_t}, \qquad
+  S_t = S_{t-1} + \big(v_t - S_{t-1} k_t\big) g_t^\top, \\
+  P_t &= \lambda\big(P_{t-1} - g_t (k_t^\top P_{t-1})\big) + (1 - \lambda) P_0, \qquad
+  r_t = S_t q_t, \qquad \sigma_t^2 = q_t^\top P_t q_t.
+\end{align}
+\paragraph{Proposition 1 (Strict SPD Boundedness).}
+\emph{If $0 \prec P_{t-1} \preceq P_0 = \epsilon^{-1} I$ and $\lambda \in (0, 1)$, then $0 \prec P_t \preceq \epsilon^{-1} I$ for all $t \ge 1$ and all key sequences $k_{1:t} \in \R^{d_k}$ (including rank-deficient sequences).}
+
+\noindent\emph{Proof.} By the matrix inversion lemma, $P_{\mathrm{post}} = P_{t-1} - \frac{P_{t-1} k_t k_t^\top P_{t-1}}{\lambda + k_t^\top P_{t-1} k_t} = \big(P_{t-1}^{-1} + \lambda^{-1} k_t k_t^\top\big)^{-1}$, so $0 \prec P_{\mathrm{post}} \preceq P_{t-1} \preceq P_0$. Taking the convex combination $P_t = \lambda P_{\mathrm{post}} + (1-\lambda) P_0$ preserves $0 \prec (1-\lambda)P_0 \prec P_t \preceq P_0 = \epsilon^{-1} I$ identically.\hfill$\square$
+Furthermore, the largest unit eigenvector $u_{\mathrm{act}} = \arg\max_{\norm{u}=1} u^\top P_t u$ specifies the \textbf{D-optimal active probe direction} that maximally collapses epistemic uncertainty in one step.
+
+\subsection{Right-Frame Learned Gauge Connection (\texttt{RightFrameGaugeConnection})}
+For curved-manifold transport with path-dependent holonomy, \texttt{RightFrameGaugeConnection} maps local increments $x_t \in \R^{d_{\mathrm{in}}}$ to a skew-symmetric Lie-algebra generator $A(x_t) = \sum_{i<j} \phi_{ij}(x_t)(E_{ij} - E_{ji}) \in \mathfrak{so}(d)$ and right-multiplies an orthonormal frame $G_t = G_{t-1}\exp(A(x_t)) \in \SO(d)$, reading out $y_t = W_{\mathrm{out}}(G_t e_0)$. Right-multiplication matches body-frame non-abelian parallel transport and supports an associative $O(\log T)$-depth Hillis--Steele parallel prefix scan matching $O(1)$ step inference to $<10^{-5}$ (\texttt{test\_right\_frame\_\allowbreak gauge\_parallel\_scan\_equals\_step}).
+
+% ======================================================================================
+\section{Correlated Adaptation and Long-Horizon Stability (\#82A, \#82B)}
+\label{sec:corr}
+
+\paragraph{Correlation sweep (\#82A).}
+Each episode samples a fresh unseen $\mathrm{GL}(3)$ matrix $M$ ($y_t = M u_t$) with temporally correlated AR(1) probes $u_t = \rho u_{t-1} + \sqrt{1-\rho^2}\,\varepsilon_t$ ($\rho \in \{0.0, 0.50, 0.85, 0.95\}$). All models are trained across mixed $\rho \sim \mathrm{Unif}[0, 0.95]$ ($K=8$, 3 seeds) and tested on $n=2{,}048$ unseen robots per seed (accuracy: relative error $<0.15$). We compare \texttt{MetricMatrix2D} against strong first-order baselines: \textbf{Gated DeltaNet} (data-dependent $\beta_t \in (0, 2)$ + decay $\alpha_t$), \textbf{4-Step TTT-SGD} (4 full-batch inner GD steps over all $K$ pairs), a $17.2\text{k}$ GRU, and a $38.6\text{k}$ 2L Causal Transformer (Table~\ref{tab:corr}).
+
+\begin{table}[H]
+\centering
+\caption{\#82A correlation sweep ($K=8$, 3 training seeds, $n=2{,}048$ unseen robots/seed, mean $\pm$ std across seeds). Source: \texttt{saryu\_metric\_matrix2d\_stress\_test.txt}.}
+\label{tab:corr}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrr}
+\toprule
+Model & Params & $\rho=0.00$ & $\rho=0.50$ & $\rho=0.85$ & $\rho=0.95$ \\
+\midrule
+Gated DeltaNet (1st-order, $\beta_t \le 2$ + decay) & 859 & $4.9{\pm}0.2\%$ & $3.9{\pm}0.6\%$ & $1.0{\pm}0.1\%$ & $0.4{\pm}0.1\%$ \\
+4-Step TTT-SGD (4 inner GD steps) & 852 & $7.4{\pm}1.8\%$ & $5.3{\pm}1.4\%$ & $2.1{\pm}0.2\%$ & $0.6{\pm}0.2\%$ \\
+GRU & 17,235 & $0.5{\pm}0.3\%$ & $0.4{\pm}0.2\%$ & $0.3{\pm}0.0\%$ & $0.2{\pm}0.0\%$ \\
+2L Causal Transformer & 38,595 & $27.4{\pm}2.9\%$ & $21.5{\pm}2.1\%$ & $11.9{\pm}1.7\%$ & $6.3{\pm}0.2\%$ \\
+\textbf{MetricMatrix2D (2nd-order Riemannian)} & \textbf{157} & \textbf{99.7$\pm$0.0\%} & \textbf{99.6$\pm$0.0\%} & \textbf{95.0$\pm$0.5\%} & \textbf{75.8$\pm$0.9\%} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{Rank-deficient long-horizon SPD audit (\#82B).}
+Table~\ref{tab:spd} stress-tests 8D keys with 2 permanently zeroed null-space dimensions ($\lambda=0.90$, $\epsilon=0.2 \implies \epsilon^{-1}=5.0$) up to $T=2{,}048$. Naive Sherman--Morrison overflows to \texttt{NaN} by $T=1{,}024$, whereas \texttt{PriorDampedMetricMatrix2D} holds $\lambda_{\min}(P_t) \ge +0.69$, $\max|P_t| = 5.000$ (exact theoretical bound), and zero \texttt{NaN}s across all $2{,}048$ steps.
+
+\begin{table}[H]
+\centering
+\caption{\#82B adversarial rank-deficient SPD audit ($d_k=8$, 2 dead null dims, $\lambda=0.90, \epsilon=0.2$). Source: \texttt{saryu\_metric\_matrix2d\_stress\_test.txt}.}
+\label{tab:spd}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+& \multicolumn{3}{c}{Naive Sherman--Morrison} & \multicolumn{3}{c}{\textbf{Prior-Damped MetricMatrix2D}} \\
+\cmidrule(r){2-4}\cmidrule(l){5-7}
+Horizon $T$ & $\lambda_{\min}(P)$ & $\max|P|$ & NaNs & $\lambda_{\min}(P)$ & $\max|P|$ & NaNs \\
+\midrule
+64 & $+1.30\times 10^{-1}$ & $4.24\times 10^{3}$ & 0 & $+6.87\times 10^{-1}$ & \textbf{5.000} & \textbf{0} \\
+256 & $+1.39\times 10^{-1}$ & $2.59\times 10^{12}$ & 0 & $+6.94\times 10^{-1}$ & \textbf{5.000} & \textbf{0} \\
+1,024 & $+1.45\times 10^{-1}$ & $7.70\times 10^{35}$ & \textbf{1} & $+7.08\times 10^{-1}$ & \textbf{5.000} & \textbf{0} \\
+2,048 & $+1.27\times 10^{-1}$ & $7.70\times 10^{35}$ & \textbf{1} & $+6.88\times 10^{-1}$ & \textbf{5.000} & \textbf{0} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ======================================================================================
+\section{Nonlinear 16D Latent Streaming \& Non-Stationary Swaps (\#82C, \#83A)}
+\label{sec:nonstat}
+
+In Paper~C, low-dimensional 3D joint observations allowed closed-form classical RLS to beat neural adapters. Here we test \textbf{16-dimensional noisy nonlinear observations} $z_t = \tanh(y_t W_{\mathrm{enc}}) + \mathcal{N}(0, 0.04^2)$ ($\rho=0.88$), where $W_{\mathrm{enc}} \in \R^{3\times 16}$ is unknown and classical $3\times 3$ RLS cannot be applied.
+\begin{itemize}[leftmargin=*,itemsep=2pt,topsep=2pt]
+  \item \textbf{Stationary 16D latent adaptation (\#82C, $n=2{,}048$, 3 seeds, rel\_err $<0.25$):} $1{,}941$-param \texttt{MetricMatrix2D} achieves $16.3\% / 29.9\% / \mathbf{33.3\%}$ at $K=4/8/16$, beating $39.8\text{k}$ 2L Transformer ($9.3\% / 14.7\% / 20.7\%$, $+12.6$ pts with $20.5\times$ fewer params), $1.5\text{k}$ 4-Step TTT-SGD ($3.8\% / 5.3\% / 9.7\%$), $1.5\text{k}$ Gated DeltaNet ($2.2\% / 3.7\% / 5.9\%$), and $20.4\text{k}$ GRU ($1.5\% / 1.7\% / 2.1\%$).
+  \item \textbf{Non-stationary 16D streaming with unannounced mid-stream tool swap (\#83A, Table~\ref{tab:nonstat}):} Trained on $T=32$ streams (50\% containing a random mid-stream robot swap) and evaluated at $3\times$ length ($T=96$, $n=1{,}024$ fixed unseen test streams, unannounced swap at $t=48$, 3 seeds). \texttt{PriorDampedMetricMatrix2D} (learned $\lambda \approx 0.937$) beats all four external baselines by $3.8\times$--$18.1\times$ post-swap and \textbf{nearly doubles undamped \texttt{MetricMatrix2D} ($\lambda=0.998$) at rapid 8-step post-swap recovery} ($16.6\%$ vs.\ $9.1\%$, $+7.5$ pts across all 3 seeds).
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{\#83A non-stationary 16D streaming adaptation ($T=32 \to 96$, unannounced unseen robot swap at $t=48$, $n=1{,}024$ fixed test streams, $\rho=0.88$, 3 training seeds). Source: \texttt{saryu\_metric\_matrix2d\_nonstationary\_benchmark.txt}.}
+\label{tab:nonstat}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrr}
+\toprule
+Model & Params & Pre-Swap ($t{=}40$--$47$) & \textbf{Swap+8 ($t{=}56$)} & Post-Swap ($t{=}88$--$95$) & Train/Seed \\
+\midrule
+Gated DeltaNet (1st-order) & 1,973 & $8.7{\pm}0.3\%$ & $4.6{\pm}0.6\%$ & $8.5{\pm}0.3\%$ & 7.2 s \\
+4-Step Sliding TTT-SGD ($W{=}16$) & 1,940 & $9.0{\pm}0.4\%$ & $2.6{\pm}0.1\%$ & $8.5{\pm}0.6\%$ & 21.1 s \\
+GRU & 20,355 & $6.7{\pm}1.0\%$ & $3.7{\pm}0.2\%$ & $6.1{\pm}0.9\%$ & 6.9 s \\
+2L Causal Transformer & 48,291 & $5.1{\pm}0.8\%$ & $1.4{\pm}0.3\%$ & $1.8{\pm}0.1\%$ & 7.0 s \\
+MetricMatrix2D (Undamped $\lambda{=}0.998$) & 1,941 & \textbf{40.4$\pm$0.6\%} & $9.1{\pm}0.5\%$ & \textbf{33.2$\pm$0.4\%} & 12.1 s \\
+\textbf{PriorDampedMetricMatrix2D ($\lambda{\approx}0.937$)} & \textbf{1,941} & $37.5{\pm}1.1\%$ & \textbf{16.6$\pm$1.4\%} & $32.6{\pm}1.2\%$ & 12.2 s \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+% ======================================================================================
+\section{Epistemic Uncertainty, Active Probing, and Live MuJoCo~4.2.0 (\#80A, \#80D, \#83B)}
+\label{sec:unc}
+
+\paragraph{Zero-supervision epistemic uncertainty calibration (\#82C, \#83B).}
+Without any uncertainty loss during training, the Riemannian variance $\sigma_t^2 = q_t^\top P_t q_t$ directly tracks true prediction error $\norm{\hat{u}_t - u_t^*}_2$: in the early underdetermined regime ($K=4$, \#82C), $\sigma_t^2$ achieves \textbf{Spearman rank correlation $r = +0.704$} (3-seed mean); in streaming selective prediction across $t=3\dots 15$ (\#83B), the lowest-50\% uncertainty queries achieve \textbf{37.6\% accuracy vs.\ 24.6\%} on the highest-50\% (\textbf{+13.0 pts}, positive on 3/3 seeds: $+9.9, +14.4, +14.9$ pts; failure AUROC $0.585$).
+
+\paragraph{Live closed-loop MuJoCo~4.2.0 contact physics (\#80A, \#80D).}
+On Paper~C's exact $n=256$ fixed unseen 3-DoF MuJoCo~4.2.0 contact arms (\texttt{seed=999}, identical PD controller and torque limits, 3 training seeds; Table~\ref{tab:mujoco80}):
+\begin{enumerate}[leftmargin=*,itemsep=1pt,topsep=2pt]
+  \item \textbf{Pure-neural 2nd-order upgrade (\#80D):} Replacing 1st-order \texttt{Matrix2D} with \texttt{MetricMatrix2D} \textbf{more than doubles} standalone pure-neural control ($9.1\% \to 19.7 \pm 1.6\%$ with fewer parameters: $2{,}157$ vs.\ $2{,}353$, and $5.7\times$ higher in-air success: $1.8\% \to 10.2\%$), and lifts the Tiny-GRU stack from $16.8\%$ to \textbf{23.2 $\pm$ 0.4\%} (per-seed: $22.7\%, 23.4\%, 23.4\%$, $\mathrm{ValMSE} = 0.1573$). Both still missed our aggressive $+15$ pt pre-specified bar and remain below low-dim classical RLS.
+  \item \textbf{D-optimal active uncertainty probing (\#80A):} Choosing probe commands along the largest eigenvector of $P_t$ jumps $K=4$ ($0.16\text{ s}$) \texttt{Local Affine RLS} from $51.6\%$ ($12.6\text{ cm}$) to \textbf{65.2\% (9.4 cm, +13.7 pts)}---surpassing $K=8$ random probing ($59.8\%$, $11.5\text{ cm}$) in half the probe time.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\caption{Live closed-loop MuJoCo~4.2.0 unseen-arm comparison ($n=256$ fixed arms, \texttt{seed=999}, 3 neural seeds). Sources: \texttt{saryu\_metric\_matrix2d\_mujoco\_test.txt}, \texttt{saryu\_three\_pillars\_test.txt}.}
+\label{tab:mujoco80}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrrrr}
+\toprule
+Category & Model & Learned Params & Succ ($<6\text{ cm}$) & Table / Air & Mean Dist \\
+\midrule
+Pure Neural & \#79 GRU / 2L Transformer (ref) & 20.6k / 46.9k & $0.3\%$ / $0.0\%$ & $0.5/0.0\%$ & $59.3$--$60.0$ cm \\
+($K{=}8$ rand) & \#79 1st-Order Matrix2D-Only (ref) & 2,353 & $9.1{\pm}0.2\%$ & $16.4 / 1.8\%$ & 30.1 cm \\
+ & \#79 1st-Order Saryu Settled (ref) & 7,241 & $16.8{\pm}1.5\%$ & $26.8 / 6.8\%$ & 27.6 cm \\
+ & \textbf{\#80D 2nd-Order MetricMatrix2D-Only} & \textbf{2,157} & \textbf{19.7$\pm$1.6\%} & \textbf{29.2 / 10.2\%} & \textbf{26.0 cm} \\
+ & \textbf{\#80D 2nd-Order Saryu Metric-Settled} & \textbf{7,053} & \textbf{23.2$\pm$0.4\%} & \textbf{34.4 / 12.0\%} & \textbf{24.9 cm} \\
+\midrule
+Classical RLS & Local Affine RLS ($K{=}4$ Random / $K{=}8$ Random) & 0 & $51.6\%$ / $59.8\%$ & --- & $12.6$ / $11.5$ cm \\
+(low-dim only) & \textbf{Active D-Optimal $P_t$ RLS ($K{=}4$, $0.16\text{ s}$)} & \textbf{0} & \textbf{65.2\%} & --- & \textbf{9.4 cm} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+% ======================================================================================
+\section{Right-Frame Learned Gauge Connection on $\mathbb{S}^2$ Holonomy (\#80C, \#82D)}
+\label{sec:gauge}
+
+An agent observes local 2D tangent steps $(v_x, v_y)$ on the unit 2-sphere $\mathbb{S}^2$ (non-zero Gaussian curvature $K=+1$, yielding path-dependent holonomy under $R_t = R_{t-1}\exp(v_x L_y - v_y L_x)$) and predicts the parallel-transported tangent vector $R_t e_1$ across $T=8 \to 64$ ($8\times$) and $T=128$ ($16\times$, 3 seeds). Table~\ref{tab:gauge} shows that an \textbf{18-parameter \texttt{RightFrameGaugeConnection}} ($300\times$ smaller than a $5{,}403$-param GRU) learns the exact curved Levi-Civita connection to $0.06^\circ$ at $8\times$ ($860\times$ lower error than GRU) and retains a $3.3\times$ advantage at $16\times$ under continuous input noise ($\sigma=0.05$). Notably, an initial left-multiplied variant failed ($61.91^\circ$ at $8\times$) because left-multiplication reverses non-abelian holonomy order.
+
+\begin{table}[H]
+\centering
+\caption{Curved $\mathbb{S}^2$ holonomy extrapolation (angular error in deg, 3 seeds, trained $T=8$). Sources: \texttt{saryu\_three\_pillars\_test.txt}, \texttt{saryu\_metric\_matrix2d\_stress\_test.txt}.}
+\label{tab:gauge}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrr}
+\toprule
+Model & Params & Clean $1\times$ ($T{=}8$) & Clean $8\times$ ($T{=}64$) & Noisy $8\times$ ($\sigma{=}0.05$) & Noisy $16\times$ ($T{=}128$) \\
+\midrule
+Flat GRU & 5,403 & $3.48^\circ$ & $51.57^\circ$ & $54.60^\circ$ & $72.19^\circ$ \\
+\textbf{RightFrameGaugeConnection} & \textbf{18} & \textbf{0.01$^\circ$} & \textbf{0.06$^\circ$} & \textbf{15.26$^\circ$} & \textbf{21.99$^\circ$} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+% ======================================================================================
+\section{Falsified Physics Probes and Scope Boundaries}
+\label{sec:falsified}
+
+In the spirit of transparent falsification, we record four 19th- and 20th-century physics probes that did \emph{not} outperform baselines on CPU (\texttt{CLAIMS.md} \#80--\#81):
+\begin{enumerate}[leftmargin=*,itemsep=2pt,topsep=2pt]
+  \item \textbf{Port-Hamiltonian gravity + Rayleigh basis in MuJoCo:} Adding $\cos q_1, \cos(q_1+q_2)$ tied 4-dim Local Affine RLS ($60.2\%$ vs.\ $59.8\%$), while larger 8--12-dim Rayleigh/Coulomb bases hurt ($52.3\% / 37.5\%$) due to variance in $K=8$ probes.
+  \item \textbf{Variational equilibrium inference under unseen motor damage (\#80B):} Naive GD ($\mathrm{lr}=0.6$) diverged ($101.2\text{ m/s}^2$); fixing to 2nd-order Levenberg--Marquardt eliminated divergence and tied a single-pass inverse MLP ($35.23$ vs.\ $35.07\text{ m/s}^2$, null).
+  \item \textbf{Wilson Renormalization Group two-scale RLS (\#81A):} Slowing $A$ ($\lambda_{\mathrm{slow}}=0.97, \lambda_{\mathrm{fast}}=0.55$) dropped $K=4$ Active MuJoCo success from $62.9\%$ to $49.6\%$ because $A(q) = H(q,m)^{-1}M$ varies rapidly as the elbow bends.
+  \item \textbf{von Neumann density matrix on 4-state $D_4$ disambiguation (\#81B):} A $616$-param $\rho_t \in \mathrm{PSD}(4)$ layer was seed-sensitive ($66.9\% / 35.3\% / 40.9\%$ at $1\times / 4\times / 8\times$), whereas a $5.2\text{k}$ GRU solved the task to $100.0\% / 100.0\% / 99.9\%$.
+\end{enumerate}
+
+\paragraph{Limitations.}
+All experiments in this report are controlled synthetic or MuJoCo-simulated benchmarks evaluated at compact latent dimensions ($d_k \le 12$); scaling \texttt{PriorDampedMetricMatrix2D} via multi-head block-diagonal $P_t$ ($H$ heads of $d_k \times d_k$, $O(H d_k^2)$ state) to large language or vision-language models and deploying on physical robotic hardware remain future work.
+
+\section{Conclusion}
+Equipping $O(1)$ fast-weight memory with a \textbf{prior-damped Riemannian inverse metric tensor} $P_t \in \SPD(d_k)$ resolves the correlated-key collapse of first-order DeltaNet/TTT layers, prevents long-horizon null-space blowup, enables rapid recovery after unannounced mid-stream tool swaps, and natively supplies calibrated epistemic uncertainty for selective prediction and D-optimal active probing. Paired with right-frame learned gauge connections for curved holonomy, \texttt{PriorDampedMetricMatrix2D} provides a compact, mathematically grounded building block for adaptive embodied sequence models.
+
+\begin{thebibliography}{6}
+\small
+\setlength{\itemsep}{2pt}
+\bibitem{schlag2021linear} I.~Schlag, K.~Irie, and J.~Schmidhuber. Linear transformers are sec\-retly fast weight programmers. \emph{ICML}, 2021.
+\bibitem{yang2024deltanet} S.~Yang, B.~Wang, Y.~Zhang, Y.~Shen, and Y.~Kim. Parallelizing linear transformers with the delta rule over sequence length. \emph{NeurIPS}, 2024.
+\bibitem{yang2025gateddeltanet} S.~Yang, J.~Kautz, and A.~Hatamizadeh. Gated Delta Networks: Improving Mamba2 with Delta Rule. \emph{ICLR}, 2025.
+\bibitem{sun2024ttt} Y.~Sun et al. Learning to (learn at test time): RNNs with expressive hidden states. \emph{ICML}, 2024.
+\end{thebibliography}
+
+\end{document}
