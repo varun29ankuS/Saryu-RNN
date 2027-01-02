@@ -1,5 +1,5 @@
 """
-2nd-Order Riemannian Fast-Weight Memory (PriorDampedMetricMatrix2D) and
+2nd-Order Full-Matrix Inverse-Metric Fast-Weight Memory (PriorDampedMetricMatrix2D) and
 Right-Frame Learned Gauge Connection (RightFrameGaugeConnection).
 
 Verified in #80-#82:
@@ -24,7 +24,7 @@ import torch.nn.functional as F
 
 class PriorDampedMetricMatrix2D(nn.Module):
     """
-    2nd-Order Riemannian / Gauss-Newton Fast-Weight Memory with Prior Damping.
+    2nd-Order Full-Matrix Inverse-Metric Fast-Weight Memory with Prior Damping.
 
     State:
       S: (B, d_v, d_k) fast-weight associative matrix
