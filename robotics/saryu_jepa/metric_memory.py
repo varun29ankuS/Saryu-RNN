@@ -4,13 +4,14 @@ Right-Frame Learned Gauge Connection (RightFrameGaugeConnection).
 
 Verified in #80-#82:
   - PriorDampedMetricMatrix2D maintains (S_t, P_t) in R^{d_v x d_k} x SPD(d_k) via
-    exact O(1) Sherman-Morrison updates with Bayesian prior damping:
+    exact O(1) Sherman-Morrison updates with prior-anchored inverse-metric damping
+    (covariance-space shrinkage):
         P_t = lam * (P_{t-1} - g_t (k_t^T P_{t-1})) + (1 - lam) * P_0
-    preserving strict positive-definiteness and exact upper bound ||P_t|| <= 1/eps
+    preserving strict positive-definiteness with uniform bounds (1-lam)*P_0 <= P_t <= P_0 = (1/eps)I
     even under rank-deficient null-space keys over T = 2,048+ steps (#82B).
-  - Provides built-in Riemannian epistemic uncertainty sigma^2(q) = q^T P_t q
+  - Provides an unsupervised query-uncertainty proxy sigma^2(q) = q^T P_t q
     (Spearman r = +0.704 with true error on 16D nonlinear latent tasks, #82C)
-    and D-optimal active probe direction via the largest eigenvector of P_t (#80A).
+    and largest-variance-direction active probing via the largest eigenvector of P_t (#80A).
   - RightFrameGaugeConnection learns a skew-symmetric Lie-algebra connection
     A(x_t) in so(d) and transports an orthonormal frame via right-multiplication
     G_t = G_{t-1} exp(A(x_t)) (18p -> 0.06 deg at 8x on curved S^2 holonomy, #80C/#82D).
@@ -79,7 +80,8 @@ class PriorDampedMetricMatrix2D(nn.Module):
         err = (v_t - pred_v) * m
         S_new = S + err.unsqueeze(-1) * g.unsqueeze(-2)
 
-        # Prior-damped SPD update: strictly bounded eigenvalues in (0, 1/eps] forever
+        # Prior-anchored inverse-metric damping (covariance-space shrinkage):
+        # strictly bounded eigenvalues in [(1-lam)/eps, 1/eps] forever
         P_post = P - g.unsqueeze(-1) * Pk.unsqueeze(-2)
         P_damped = lam * P_post + (1.0 - lam) * P0
         P_damped = 0.5 * (P_damped + P_damped.transpose(-1, -2))
@@ -104,7 +106,7 @@ class PriorDampedMetricMatrix2D(nn.Module):
 
     @staticmethod
     def active_probe_direction(P: torch.Tensor) -> torch.Tensor:
-        """Return unit eigenvector of P with largest eigenvalue (D-optimal active sensing)."""
+        """Return unit eigenvector of P with largest eigenvalue (largest-variance-direction probing)."""
         _, evecs = torch.linalg.eigh(P)
         return evecs[..., :, -1]
 
