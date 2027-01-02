@@ -1,0 +1,29 @@
+==================================================================================================
+#85A — GPU THROUGHPUT & VRAM BENCHMARK (cuda | Tesla T4)
+Kaggle kernel: YOUR_KAGGLE_USERNAME/saryu-redheffer-gpu-bench (v1, completed in 486.8s)
+==================================================================================================
+
+--- Head dim d_k = d_v = 8 (effective batch B*H = 64, FP32, Fwd+Bwd) ---
+      T |  Seq (ms)    VRAM | Hillis (ms)  Spdup    VRAM | Blelloch (ms)  Spdup    VRAM | Blelloch err
+    128 |     169.1     24M |        53.6  3.16x    264M |          33.7  5.02x    106M |     4.05e-06
+    256 |     284.3     31M |       108.0  2.63x    574M |          44.8  6.35x    198M |     2.74e-06
+    512 |     583.6     45M |       245.6  2.38x   1250M |          68.1  8.57x    383M |     3.81e-06
+   1024 |    1204.6     74M |       553.7  2.18x   2758M |         130.3  9.24x    751M |     3.70e-06
+   2048 |    2478.0    133M |      1254.6  1.98x   6053M |         259.8  9.54x   1489M |     4.41e-06
+
+--- Head dim d_k = d_v = 16 (effective batch B*H = 64, FP32, Fwd+Bwd) ---
+      T |  Seq (ms)    VRAM | Hillis (ms)  Spdup    VRAM | Blelloch (ms)  Spdup    VRAM | Blelloch err
+    128 |     141.5     39M |       143.3  0.99x    981M |          51.7  2.74x    371M |     5.78e-06
+    256 |     293.5     62M |       331.8  0.88x   2202M |          99.1  2.96x    733M |     6.91e-06
+    512 |     589.7    107M |       763.9  0.77x   4920M |         197.5  2.99x   1459M |     8.46e-06
+   1024 |    1211.1    198M |      1764.8  0.69x  10883M |         405.6  2.99x   2909M |     9.78e-06
+   2048 |    2462.0    379M |         OOM    ---     OOM |         770.4  3.20x   5810M |     7.15e-06
+
+==================================================================================================
+#85B — MULTI-HEAD CORRELATED ASSOCIATIVE RECALL (H=4 x 8D = 32D, K=16, rho=0.88, 3 seeds)
+==================================================================================================
+  Multi-Head Gated Delta-Rule (1st-order)      ( 4490p) | acc(<0.20):   0.0 +/-  0.0% | MSE: 0.5518
+  Multi-Head Diag-Precond Delta-Rule (ICML26)  ( 4490p) | acc(<0.20):   0.0 +/-  0.0% | MSE: 0.6995
+  Multi-Head PriorDampedMetric2D (Redheffer)   ( 4226p) | acc(<0.20):   1.4 +/-  0.9% | MSE: 0.1889
+
+#85 completed in 486.8s
