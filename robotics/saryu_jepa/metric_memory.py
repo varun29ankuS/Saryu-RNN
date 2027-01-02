@@ -75,7 +75,7 @@ class PriorDampedMetricMatrix2D(nn.Module):
             m = write_mask.view(B, 1).to(dtype=k_t.dtype, device=k_t.device)
 
         Pk = torch.bmm(P, k_t.unsqueeze(-1)).squeeze(-1)  # (B, d_k)
-        denom = lam + (k_t * Pk).sum(dim=-1, keepdim=True).clamp_min(1e-6)
+        denom = lam + (k_t * Pk).sum(dim=-1, keepdim=True).clamp_min(0.0)
         g = (Pk / denom) * m  # (B, d_k)
         pred_v = torch.bmm(S, k_t.unsqueeze(-1)).squeeze(-1)
         err = (v_t - pred_v) * m
@@ -151,7 +151,7 @@ class PriorDampedMetricMatrix2D(nn.Module):
         P_prev = torch.cat([P0_b, P_all[:, :-1]], dim=1)
 
         Pk = torch.matmul(P_prev, k_seq.unsqueeze(-1)).squeeze(-1)
-        denom = lam + (k_seq * Pk).sum(dim=-1, keepdim=True).clamp_min(1e-6)
+        denom = lam + (k_seq * Pk).sum(dim=-1, keepdim=True).clamp_min(0.0)
         g = Pk / denom
 
         A_s = I_view - k_seq.unsqueeze(-1) * g.unsqueeze(-2)

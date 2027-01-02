@@ -118,3 +118,33 @@ def test_redheffer_parallel_scan_rank1_long_horizon_fp32():
     assert (r_par - r_seq).abs().max().item() < 1e-5
     assert (S_par - S_seq).abs().max().item() < 1e-5
     assert (P_par - P_seq).abs().max().item() < 1e-5
+
+
+def test_redheffer_near_zero_keys_parity():
+    torch.manual_seed(5)
+    layer = PriorDampedMetricMatrix2D(d_k=8, d_v=4, init_lam=0.92, init_eps=0.2)
+    B, T = 3, 64
+    k = torch.randn(B, T, 8) * 1e-4  # tiny nonzero keys (k^T P k ~ 1e-7)
+    v = torch.randn(B, T, 4)
+    q = torch.randn(B, T, 8)
+    r_seq, _, (S_seq, P_seq) = layer(k, v, q)
+    r_par, _, (S_par, P_par) = layer.forward_parallel_redheffer(k, v, q)
+    assert (r_par - r_seq).abs().max().item() < 1e-5
+    assert (S_par - S_seq).abs().max().item() < 1e-5
+    assert (P_par - P_seq).abs().max().item() < 1e-5
+
+
+@pytest.mark.parametrize("T", [17, 63, 257])
+def test_redheffer_anisotropic_and_irregular_lengths(T):
+    torch.manual_seed(10 + T)
+    layer = PriorDampedMetricMatrix2D(d_k=8, d_v=4, init_lam=0.92, init_eps=0.2)
+    B = 2
+    scales = torch.tensor([10.0, 5.0, 2.0, 1.0, 0.5, 0.2, 0.1, 0.05]).view(1, 1, 8)
+    k = torch.randn(B, T, 8) * scales  # 200x anisotropic key spectrum
+    v = torch.randn(B, T, 4)
+    q = torch.randn(B, T, 8)
+    r_seq, _, (S_seq, P_seq) = layer(k, v, q)
+    r_par, _, (S_par, P_par) = layer.forward_parallel_redheffer(k, v, q)
+    assert (r_par - r_seq).abs().max().item() < 2e-5
+    assert (S_par - S_seq).abs().max().item() < 2e-5
+    assert (P_par - P_seq).abs().max().item() < 2e-5
