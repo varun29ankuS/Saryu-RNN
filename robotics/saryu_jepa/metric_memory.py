@@ -33,7 +33,8 @@ class PriorDampedMetricMatrix2D(nn.Module):
     Provides:
       - step(k_t, v_t, q_t, state, write_mask=None) -> (r_t, unc_t, new_state)
       - forward(k_seq, v_seq, q_seq, write_mask=None) -> (r_seq, unc_seq, final_state)
-      - active_probe_direction(P) -> largest eigenvector of P (D-optimal sensing)
+      - forward_parallel_redheffer(k_seq, v_seq, q_seq) -> (r_seq, unc_seq, final_state) via O(log T) Redheffer scan
+      - active_probe_direction(P) -> largest eigenvector of P (largest-variance-direction probing)
     """
 
     def __init__(self, d_k: int = 12, d_v: int = 8, init_lam: float = 0.92, init_eps: float = 0.2):
@@ -103,6 +104,71 @@ class PriorDampedMetricMatrix2D(nn.Module):
             rs.append(r_t)
             uncs.append(u_t)
         return torch.stack(rs, dim=1), torch.stack(uncs, dim=1), state
+
+    def forward_parallel_redheffer(self, k_seq: torch.Tensor, v_seq: torch.Tensor, q_seq: torch.Tensor):
+        """
+        Exact O(log T)-depth Redheffer Star-Product parallel prefix scan for PriorDampedMetricMatrix2D.
+          Stage 1: Associative contractive Riccati scattering composition (F, Q, J) for P_1..P_T.
+                   Every intermediate solve inverts M = I + Q1 @ J2 (eigenvalues >= 1).
+          Stage 2: Associative linear affine matrix scan S_t = S_{t-1}(I - k_t g_t^T) + v_t g_t^T.
+        """
+        B, T, d_k = k_seq.shape
+        device, dtype = k_seq.device, k_seq.dtype
+        lam = self.lam.to(device=device, dtype=dtype)
+        eps = self.eps.to(device=device, dtype=dtype)
+        I_k = torch.eye(d_k, device=device, dtype=dtype)
+        P0 = I_k / eps
+        I_view = I_k.view(1, 1, d_k, d_k)
+
+        sqrt_lam = torch.sqrt(lam)
+        F_mat = (sqrt_lam * I_k).view(1, 1, d_k, d_k).expand(B, T, d_k, d_k).clone()
+        Q_mat = ((1.0 - lam) * P0).view(1, 1, d_k, d_k).expand(B, T, d_k, d_k).clone()
+        J_mat = (k_seq.unsqueeze(-1) * k_seq.unsqueeze(-2)) / lam
+
+        step = 1
+        while step < T:
+            F1, Q1, J1 = F_mat[:, :-step], Q_mat[:, :-step], J_mat[:, :-step]
+            F2, Q2, J2 = F_mat[:, step:], Q_mat[:, step:], J_mat[:, step:]
+            M = I_view + torch.matmul(Q1, J2)
+            Minv_F1 = torch.linalg.solve(M, F1)
+            Minv_Q1 = torch.linalg.solve(M, Q1)
+            F12 = torch.matmul(F2, Minv_F1)
+            Q12 = Q2 + torch.matmul(torch.matmul(F2, Minv_Q1), F2.transpose(-1, -2))
+            Q12 = 0.5 * (Q12 + Q12.transpose(-1, -2))
+            J12 = J1 + torch.matmul(F1.transpose(-1, -2), torch.matmul(J2, Minv_F1))
+            J12 = 0.5 * (J12 + J12.transpose(-1, -2))
+            F_mat = torch.cat([F_mat[:, :step], F12], dim=1)
+            Q_mat = torch.cat([Q_mat[:, :step], Q12], dim=1)
+            J_mat = torch.cat([J_mat[:, :step], J12], dim=1)
+            step *= 2
+
+        A0 = (eps * I_k).view(1, 1, d_k, d_k) + J_mat
+        A0inv_FT = torch.linalg.solve(A0, F_mat.transpose(-1, -2))
+        P_all = Q_mat + torch.matmul(F_mat, A0inv_FT)
+        P_all = 0.5 * (P_all + P_all.transpose(-1, -2))
+
+        P0_b = P0.view(1, 1, d_k, d_k).expand(B, 1, d_k, d_k)
+        P_prev = torch.cat([P0_b, P_all[:, :-1]], dim=1)
+
+        Pk = torch.matmul(P_prev, k_seq.unsqueeze(-1)).squeeze(-1)
+        denom = lam + (k_seq * Pk).sum(dim=-1, keepdim=True).clamp_min(1e-6)
+        g = Pk / denom
+
+        A_s = I_view - k_seq.unsqueeze(-1) * g.unsqueeze(-2)
+        U_s = v_seq.unsqueeze(-1) * g.unsqueeze(-2)
+        step = 1
+        while step < T:
+            A_l, A_r = A_s[:, :-step], A_s[:, step:]
+            U_l, U_r = U_s[:, :-step], U_s[:, step:]
+            A_s = torch.cat([A_s[:, :step], torch.matmul(A_l, A_r)], dim=1)
+            U_s = torch.cat([U_s[:, :step], torch.matmul(U_l, A_r) + U_r], dim=1)
+            step *= 2
+
+        S_all = U_s
+        r_all = torch.matmul(S_all, q_seq.unsqueeze(-1)).squeeze(-1)
+        Pq = torch.matmul(P_all, q_seq.unsqueeze(-1)).squeeze(-1)
+        unc_all = (q_seq * Pq).sum(dim=-1).clamp_min(0.0)
+        return r_all, unc_all, (S_all[:, -1], P_all[:, -1])
 
     @staticmethod
     def active_probe_direction(P: torch.Tensor) -> torch.Tensor:

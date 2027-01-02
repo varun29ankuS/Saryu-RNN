@@ -76,3 +76,45 @@ def test_right_frame_gauge_parallel_scan_equals_step():
     # Verify orthogonality G^T G = I
     I = torch.eye(3).expand(B, 3, 3)
     assert torch.allclose(torch.bmm(G_par.transpose(-1, -2), G_par), I, atol=1e-5)
+
+
+def test_redheffer_parallel_scan_equals_sequential_and_gradients():
+    torch.manual_seed(3)
+    layer = PriorDampedMetricMatrix2D(d_k=8, d_v=6, init_lam=0.92, init_eps=0.2)
+    B, T = 4, 128
+    k0 = torch.randn(B, T, 8) * 0.6
+    v0 = torch.randn(B, T, 6)
+    q0 = torch.randn(B, T, 8) * 0.6
+
+    k1, v1, q1 = k0.clone().requires_grad_(True), v0.clone().requires_grad_(True), q0.clone().requires_grad_(True)
+    r_seq, u_seq, (S_seq, P_seq) = layer(k1, v1, q1)
+    (r_seq ** 2).mean().backward()
+    g_seq = (k1.grad.clone(), v1.grad.clone(), q1.grad.clone(), layer.lam_logit.grad.clone(), layer.eps_raw.grad.clone())
+    layer.zero_grad()
+
+    k2, v2, q2 = k0.clone().requires_grad_(True), v0.clone().requires_grad_(True), q0.clone().requires_grad_(True)
+    r_par, u_par, (S_par, P_par) = layer.forward_parallel_redheffer(k2, v2, q2)
+    (r_par ** 2).mean().backward()
+    g_par = (k2.grad.clone(), v2.grad.clone(), q2.grad.clone(), layer.lam_logit.grad.clone(), layer.eps_raw.grad.clone())
+
+    assert (r_par - r_seq).abs().max().item() < 1e-5
+    assert torch.allclose(u_par, u_seq, rtol=1e-5, atol=1e-5)
+    assert (S_par - S_seq).abs().max().item() < 1e-5
+    assert (P_par - P_seq).abs().max().item() < 1e-5
+    for gs, gp in zip(g_seq, g_par):
+        assert (gs - gp).abs().max().item() < 1e-5
+
+
+def test_redheffer_parallel_scan_rank1_long_horizon_fp32():
+    torch.manual_seed(4)
+    layer = PriorDampedMetricMatrix2D(d_k=8, d_v=4, init_lam=0.92, init_eps=0.2)
+    B, T = 2, 512
+    u0 = torch.zeros(1, 1, 8); u0[0, 0, 0] = 1.0
+    k = torch.randn(B, T, 1) * u0
+    v = torch.randn(B, T, 4)
+    q = torch.randn(B, T, 8)
+    r_seq, _, (S_seq, P_seq) = layer(k, v, q)
+    r_par, _, (S_par, P_par) = layer.forward_parallel_redheffer(k, v, q)
+    assert (r_par - r_seq).abs().max().item() < 1e-5
+    assert (S_par - S_seq).abs().max().item() < 1e-5
+    assert (P_par - P_seq).abs().max().item() < 1e-5
